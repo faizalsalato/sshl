@@ -204,7 +204,7 @@ row "${grenbo}[03]${RESET} ${p}MENU VLESS    ${grenbo}[10]${RESET} ${p}REINICIAR
 row "${grenbo}[04]${RESET} ${p}MENU TROJAN   ${grenbo}[11]${RESET} ${p}COR          ${grenbo}[18]${RESET} ${p}TROCAR BANNER"
 row "${grenbo}[05]${RESET} ${p}CONTA NOOBZ   ${grenbo}[12]${RESET} ${p}ATUALIZAR    ${grenbo}[19]${RESET} ${p}REINICIAR BANNER"
 row "${grenbo}[06]${RESET} ${p}SS - LIBEV    ${grenbo}[13]${RESET} ${p}EM EXECUCAO  ${grenbo}[20]${RESET} ${p}TESTE VELOCIDADE"
-row "${grenbo}[07]${RESET} ${p}INSTALAR UDP  ${grenbo}[14]${RESET} ${p}INFO PORTAS  ${grenbo}[21]${RESET} ${p}MENU EXTRA"
+row "${grenbo}[07]${RESET} ${p}INSTALAR UDP  ${grenbo}[14]${RESET} ${p}PORTAS       ${grenbo}[21]${RESET} ${p}MENU EXTRA"
 bot
 echo -e " ${DIM}BLAYLOOK VPN - Edicao Estavel${RESET}"
 echo ""
@@ -228,7 +228,7 @@ case $opt in
   11) clear; change-color ;;
   12) clear; update-menu ;;
   13) clear; run ;;
-  14) clear; prot ;;
+  14) clear; portas ;;
   15) clear; clear; curl -s -m 5 -H "x-api-key: $(grep -s '^API_KEY=' /opt/api-ssl/.env | cut -d= -f2)" http://127.0.0.1:3001/ 2>/dev/null || echo "API nao respondeu em 127.0.0.1:3001"; echo ""; read -n 1 -s -r -p "Pressione qualquer tecla para voltar"; continue ;;
   16) clear; addhost ;;
   17) clear; fixcert ;;

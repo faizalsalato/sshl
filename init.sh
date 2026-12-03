@@ -157,7 +157,7 @@ netfilter-persistent save >/dev/null 2>&1 || true
 echo -e "${GREEN}[8/8] Concluido!${NC}"
 echo ""
 echo -e "${YELLOW}========== STATUS DOS SERVICOS ==========${NC}"
-for svc in ssh dropbear stunnel4 nginx xray ws squid server client; do
+for svc in ssh dropbear stunnel4 nginx xray ws noobzvpns server client; do
     status=$(systemctl is-active "$svc" 2>/dev/null || echo "N/A")
     if [ "$status" = "active" ]; then
         printf "  %-35s : ${GREEN}%s${NC}\n" "$svc" "$status"

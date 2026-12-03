@@ -219,7 +219,15 @@ ask_step() {
     if [[ ! -t 0 ]]; then
         case "${ASK_MODE:-yes}" in
             no) echo -e "  ${YELLOW}[pulado]${FONT} $nome"; return 1 ;;
-            *)  return 0 ;;
+            *)
+                # Sem terminal nao da para confirmar etapa por etapa: segue com
+                # tudo. O token do Cloudflare e pedido depois, via /dev/tty.
+                if [[ -z "${_AVISO_TTY:-}" ]]; then
+                    echo -e "  ${YELLOW}Sem terminal interativo: instalando todas as etapas.${FONT}"
+                    _AVISO_TTY=1
+                fi
+                return 0
+                ;;
         esac
     fi
 
@@ -242,10 +250,59 @@ ask_step() {
 }
 
 # Executa uma etapa se o usuario confirmar. Uso: step "Nome da etapa" funcao
+# Se a etapa falhar, NAO para: avisa, anota e segue para a proxima. No fim o
+# instalador mostra o resumo das etapas que falharam.
+ETAPAS_FALHAS=()
+ETAPAS_OK=0
+
 step() {
     local nome="$1"; shift
     ask_step "$nome" || return 0
-    "$@"
+
+    local rc=0
+    "$@" || rc=$?
+
+    if [ "$rc" -ne 0 ]; then
+        echo ""
+        echo -e "${RED}  [FALHOU] ${nome} (codigo ${rc})${FONT}"
+        echo -e "${YELLOW}  Seguindo para a proxima etapa.${FONT}"
+        echo ""
+        ETAPAS_FALHAS+=("${nome} (rc=${rc})")
+    else
+        ETAPAS_OK=$((ETAPAS_OK + 1))
+    fi
+    return 0
+}
+
+# Mostra o resumo final. Chamado no fim de instal().
+resumo_etapas() {
+    local total=$((ETAPAS_OK + ${#ETAPAS_FALHAS[@]}))
+    echo ""
+    echo -e "${green}============================================================${FONT}"
+    echo -e "  RESUMO DA INSTALACAO"
+    echo -e "${green}============================================================${FONT}"
+    echo -e "  Etapas executadas com sucesso : ${Green}${ETAPAS_OK}${FONT}"
+    echo -e "  Etapas que falharam           : ${RED}${#ETAPAS_FALHAS[@]}${FONT}"
+
+    if [ "${#ETAPAS_FALHAS[@]}" -gt 0 ]; then
+        echo ""
+        echo -e "${RED}  Falharam:${FONT}"
+        local f
+        for f in "${ETAPAS_FALHAS[@]}"; do
+            echo -e "    - ${f}"
+        done
+        echo ""
+        echo -e "${YELLOW}  Corrija as etapas acima e rode o setup de novo.${FONT}"
+        echo -e "  Log completo: ${YELLOW}/root/install.log${FONT}"
+        echo -e "${green}============================================================${FONT}"
+        echo ""
+        return 1
+    fi
+
+    echo -e "${Green}  Nenhuma etapa falhou.${FONT}"
+    echo -e "${green}============================================================${FONT}"
+    echo ""
+    return 0
 }
 
 ### Cek root
@@ -298,6 +355,8 @@ function first_setup(){
     # HAPROXY REMOVIDO: o roteamento e feito pelo nginx (conf.d/xray.conf +
     # conf.d/ws-extra.conf). Instalar haproxy criava conflito de bind nas
     # portas 80/443/8880/2082/8443/2087/2096 com o nginx.
+
+    return 0
 }
 
 # GEO PROJECT
@@ -315,6 +374,8 @@ function nginx_install() {
         echo -e " SO NAO suportado ( ${YELLOW}$(cat /etc/os-release | grep -w PRETTY_NAME | head -n1 | sed 's/=//g' | sed 's/"//g' | sed 's/PRETTY_NAME//g')${FONT} )"
         # // exit 1
     fi
+
+    return 0
 }
 
 # Update and remove packages
@@ -375,6 +436,8 @@ function install_speedtest_ookla() {
         echo -e "${YELLOW} Speedtest by Ookla nao instalado. O apt segue funcionando normalmente.${NC}"
         sleep 2
     fi
+
+    return 0
 }
 clear
 # Fungsi input domain
@@ -405,6 +468,8 @@ function pasang_domain() {
     echo "$host1" > /etc/xray/domain
     echo "$host1" > /root/domain
     echo -e "${OK} Dominio salvo: ${host1}"
+
+    return 0
 }
 
 clear
@@ -415,39 +480,6 @@ restart_system(){
     echo -e "${OK} Instalacao concluida para o dominio: ${domain}"
 }
 
-password_default(){
-    # A senha root NUNCA vem do repositorio. Precedencia:
-    #   1. ROOT_PASS no ambiente (instalacao nao-interativa)
-    #   2. senha aleatoria forte, gerada aqui e exibida uma unica vez
-    if [[ -z "${ROOT_PASS:-}" ]]; then
-        if command -v openssl >/dev/null 2>&1; then
-            ROOT_PASS="$(openssl rand -base64 24 2>/dev/null | tr -dc 'A-Za-z0-9' | cut -c1-20)"
-        fi
-        if [[ -z "${ROOT_PASS:-}" ]]; then
-            ROOT_PASS="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
-        fi
-        ROOT_PASS_GERADA=1
-        export ROOT_PASS
-    fi
-
-    if [[ -n "${ROOT_PASS:-}" ]]; then
-        echo "root:${ROOT_PASS}" | chpasswd
-        if [[ -n "${ROOT_PASS_GERADA:-}" ]]; then
-            echo ""
-            echo "======================================================"
-            echo " SENHA ROOT GERADA (anote agora, nao fica salva):"
-            echo "   usuario: root"
-            echo "   senha  : ${ROOT_PASS}"
-            echo "======================================================"
-            echo ""
-        else
-            echo -e "${OK} Senha root alterada para a senha fornecida via env"
-        fi
-    else
-        # Não altera a senha de root/usuario para manter a instalacao nao-interativa e segura.
-        return 0
-    fi
-}
 clear
 # Instalar SSL
 function pasang_ssl() {
@@ -572,7 +604,9 @@ rm -rf /etc/vmess/.vmess.db
     echo "& plughin Account" >>/etc/shadowsocks/.shadowsocks.db
     echo "& plughin Account" >>/etc/ssh/.ssh.db
     echo "echo -e 'Conta de usuario configurada no VPS'" >> /etc/user-create/user.log
-    }
+    
+    return 0
+}
 
 # Preenche /etc/xray/dns e /etc/slowdns/server.pub depois que o dominio existe.
 # Sem isso o addssh quebra na criacao da conta (cat: No such file).
@@ -588,6 +622,8 @@ function make_slowdns_placeholder() {
     if [ ! -s /etc/xray/dns ]; then
         echo "dns.${dom}" > /etc/xray/dns
     fi
+
+    return 0
 }
 #Instal Xray
 function install_xray() {
@@ -602,6 +638,35 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
     # ele cria o usuario "xray" e instala a ultima release. Passar -u quebra tudo
     # com "@: unknown option -- -" e o binario nunca e instalado.
     bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+
+    # O binario baixado pode vir TRUNCADO (download cortado no meio). Nesse caso
+    # ele existe, tem ~35 MB, mas crasha com SIGTRAP ate em "xray version" e o
+    # servico entra em loop de core-dump. Testar de verdade e obrigatorio.
+    if ! /usr/local/bin/xray version >/dev/null 2>&1; then
+        print_error "Binario do Xray invalido ou truncado. Baixando de novo..."
+        rm -f /usr/local/bin/xray
+        local _arch _url _tmp
+        _arch="$(uname -m)"
+        case "$_arch" in
+            x86_64|amd64)  _arch="64" ;;
+            aarch64|arm64) _arch="arm64-v8a" ;;
+            armv7l)        _arch="arm32-v7a" ;;
+            *)             _arch="64" ;;
+        esac
+        _url="https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-${_arch}.zip"
+        _tmp="$(mktemp -d)"
+        if curl -fsSL --retry 3 --retry-delay 2 -o "${_tmp}/x.zip" "$_url" \
+           && unzip -o -q "${_tmp}/x.zip" -d "$_tmp" \
+           && [ -f "${_tmp}/xray" ]; then
+            install -m 755 "${_tmp}/xray" /usr/local/bin/xray
+        fi
+        rm -rf "$_tmp"
+        if ! /usr/local/bin/xray version >/dev/null 2>&1; then
+            print_error "Nao foi possivel obter um binario valido do Xray."
+            return 1
+        fi
+        print_success "Xray baixado de novo e validado"
+    fi
 
     # O instalador grava um drop-in que forca o config dele (/usr/local/etc/xray/config.json,
     # com zero inbounds) e ignora o nosso /etc/xray/config.json. Removemos para valer a nossa unit.
@@ -752,14 +817,18 @@ clear
 print_install "Instalando servico de limite de IP e cota"
 fetch_file "media/limmit" "./limmit" && chmod +x limmit && ./limmit
 
-# // Installing UDP Custom (ePro) - porta 36712 UDP
-# A porta 53/UDP pertence ao OpenVPN (install-openvpn-udp53.sh). O udp-custom
-# escuta em 36712 e o DNAT 1:65535 -> 36712 e feito pelo proprio ePro.
+# // Installing UDP Custom (ePro)
+# Modelo do SlowDNS: o servico escuta SO em 127.0.0.1:36712 e a porta publica
+# 443/udp e um REDIRECT do iptables para 36712. Assim a porta real fica
+# escondida e trocar a publica nao mexe na config do servico.
+#
+# A 53/UDP e do OpenVPN + SlowDNS (ver ssh_slow). O udp-custom NAO entra na 53:
+# o protocolo dele e opaco, nao da para separar por assinatura de pacote.
 mkdir -p /etc/udp
 cp -f "${SCRIPT_DIR}/media/udp-custom.sh" /etc/udp/udp-custom
 chmod +x /etc/udp/udp-custom
 cat > /etc/udp/config.json << 'EOF'
-{"listen": ":36712", "target": "127.0.0.1:22", "proto": "udp"}
+{"listen": "127.0.0.1:36712", "target": "127.0.0.1:22", "proto": "udp"}
 EOF
 
 cat > /etc/systemd/system/udp-custom.service << 'EOF'
@@ -781,6 +850,16 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now udp-custom >/dev/null 2>&1 || true
+
+# 443/udp -> 36712: a publica e so um redirect, o servico fica em localhost
+if command -v iptables >/dev/null 2>&1; then
+    iptables -t nat -C PREROUTING -p udp --dport 443 -j REDIRECT --to-ports 36712 2>/dev/null || \
+        iptables -t nat -A PREROUTING -p udp --dport 443 -j REDIRECT --to-ports 36712
+    iptables -C INPUT -p udp --dport 443 -j ACCEPT 2>/dev/null || \
+        iptables -I INPUT -p udp --dport 443 -j ACCEPT
+    netfilter-persistent save >/dev/null 2>&1 || true
+    print_success "UDP Custom (443/udp -> 127.0.0.1:36712)"
+fi
 
 # // Installing NoobzVPN
 fetch_file "slowdns/noobzvpns.zip" "/tmp/noobzvpns.zip"
@@ -828,6 +907,27 @@ systemctl start udp-mini-3
 print_success "Limit IP Service"
 }
 
+# Le um valor secreto do usuario. Funciona tambem quando o stdin NAO e um
+# terminal (ex.: sessao ssh sem -t, ou execucao remota sem alocacao de pty):
+# nesse caso tenta o terminal de controle (/dev/tty) antes de desistir.
+# Uso: ask_secret "  Token: " variavel
+ask_secret() {
+    local prompt="$1" var="$2" val=""
+    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+        printf '%s' "$prompt" > /dev/tty
+        IFS= read -rs val < /dev/tty || true
+        printf '\n' > /dev/tty
+    elif [ -t 0 ]; then
+        printf '%s' "$prompt"
+        IFS= read -rs val || true
+        printf '\n'
+    else
+        # stdin redirecionado: aceita o valor vindo por pipe
+        IFS= read -r val || true
+    fi
+    printf -v "$var" '%s' "$val"
+}
+
 function slowdns_dns(){
 clear
 # Cria no Cloudflare os registros que o SlowDNS precisa (A + NS de dns.<dominio>).
@@ -844,49 +944,63 @@ print_install "Configurando DNS do SlowDNS (Cloudflare)"
     fi
     chmod +x /tmp/dns-cloudflare.sh
 
-    # Token: ambiente -> arquivo ja salvo -> pergunta
-    token="${CLOUDFLARE_API_TOKEN:-}"
-    if [ -z "$token" ] && [ -s "$token_file" ]; then
-        echo "  Token do Cloudflare ja configurado em $token_file"
-    elif [ -z "$token" ]; then
-        if [[ -t 0 ]]; then
+    # Token: ambiente -> arquivo ja salvo -> PERGUNTA ao usuario.
+    # O token salvo agora e realmente carregado (antes so era anunciado e o
+    # DNS acabava pulado na segunda execucao). Se a API recusar, pergunta de novo.
+    local rc=0 tentativa=0 veio_do_prompt=0
+    while :; do
+        token="${CLOUDFLARE_API_TOKEN:-}"
+        if [ -z "$token" ] && [ -s "$token_file" ]; then
+            token="$(tr -d '[:space:]' < "$token_file")"
+            [ -n "$token" ] && echo "  Token do Cloudflare: usando o salvo em $token_file"
+        fi
+
+        if [ -z "$token" ]; then
             echo ""
             echo "  O SlowDNS precisa de um registro NS em dns.${dom}."
             echo "  Informe um token do Cloudflare com permissao Zone.DNS Edit."
-            echo "  (deixe vazio para pular e criar o registro manualmente depois)"
-            read -rsp "  Token do Cloudflare: " token
+            echo "  (Enter vazio = pular e criar o registro manualmente depois)"
+            ask_secret "  Token do Cloudflare: " token
+            token="$(printf '%s' "$token" | tr -d '[:space:]')"
+            veio_do_prompt=1
+        fi
+
+        if [ -z "$token" ]; then
             echo ""
+            echo "  [pulado] Sem token: crie manualmente no painel DNS:"
+            echo "    A   dns.${dom}  ->  $(curl -s --max-time 5 ipv4.icanhazip.com 2>/dev/null)"
+            echo "    NS  dns.${dom}  ->  dns.${dom}   (a 53 redireciona para ${SLOWDNS_PORT:-5300})"
+            echo "  Depois rode: CLOUDFLARE_API_TOKEN=... bash slowdns/dns-cloudflare.sh"
+            return 0
         fi
-    fi
 
-    if [ -z "$token" ]; then
+        # Grava o token com permissao fechada para as proximas execucoes
+        mkdir -p /etc/slowdns
+        ( umask 077; printf '%s' "$token" > "$token_file" )
+        chmod 600 "$token_file"
+
+        SLOWDNS_PORT="${SLOWDNS_PORT:-5300}" CLOUDFLARE_API_TOKEN="$token" \
+            bash /tmp/dns-cloudflare.sh "$dom" 2>&1 | sed 's/^/  /'
+        rc=${PIPESTATUS[0]}
+
+        if [ "$rc" -eq 0 ]; then
+            print_success "DNS do SlowDNS"
+            return 0
+        fi
+
+        tentativa=$((tentativa + 1))
+        if [ "$veio_do_prompt" -ne 1 ] || [ "$tentativa" -ge 3 ]; then
+            print_error "Falha ao configurar o DNS (codigo $rc). Token em $token_file"
+            return 1
+        fi
         echo ""
-        echo "  [pulado] Sem token: crie manualmente no painel DNS:"
-        echo "    A   dns.${dom}  ->  $(curl -s --max-time 5 ipv4.icanhazip.com 2>/dev/null)"
-        if [ "${SLOWDNS_PORT:-5300}" = "53" ]; then
-            echo "    NS  dns.${dom}  ->  dns.${dom}"
-        else
-            echo "    NS  (nao criar: o dnstt esta na ${SLOWDNS_PORT:-5300}, nao na 53)"
-        fi
-        echo "  Depois rode: CLOUDFLARE_API_TOKEN=... bash slowdns/dns-cloudflare.sh"
-        return 0
-    fi
+        echo "  ${YELLOW}O Cloudflare recusou (codigo $rc).${FONT}"
+        echo "  Confira se o token tem Zone.DNS Edit e acesso a zona de ${dom}."
+        rm -f "$token_file"
+        token=""
+    done
 
-    # Grava o token com permissao fechada para as proximas execucoes
-    mkdir -p /etc/slowdns
-    ( umask 077; printf '%s' "$token" > "$token_file" )
-    chmod 600 "$token_file"
-
-    SLOWDNS_PORT="${SLOWDNS_PORT:-5300}" CLOUDFLARE_API_TOKEN="$token" \
-        bash /tmp/dns-cloudflare.sh "$dom" 2>&1 | sed 's/^/  /'
-    local rc=${PIPESTATUS[0]}
-
-    if [ "$rc" -eq 0 ]; then
-        print_success "DNS do SlowDNS"
-    else
-        print_error "Falha ao configurar o DNS (codigo $rc). Token salvo em $token_file"
-        return 1
-    fi
+    return 0
 }
 
 function ssh_slow(){
@@ -1000,6 +1114,8 @@ print_install "Instalando modulo do servidor SlowDNS"
         print_error "SlowDNS instalado com pendencias (veja acima)"
         return 1
     fi
+
+    return 0
 }
 
 clear
@@ -1022,19 +1138,19 @@ apt-get install "${APT_ARGS[@]}" dropbear > /dev/null 2>&1
 fetch_file "media/issue.net" "/etc/issue.net"
 fetch_file "media/dropbear.conf" "/etc/default/dropbear"
 chmod +x /etc/default/dropbear
-# Porta extra 143 (alem da 109). Garante que a linha exista mesmo se o
-# dropbear.conf do repo estiver desatualizado.
-if ! grep -q 'DROPBEAR_EXTRA_ARGS=.*143' /etc/default/dropbear; then
-    sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS="-p 143"|' /etc/default/dropbear
-fi
-# Libera a 143 no firewall e persiste
+# O dropbear escuta SO na 109. A porta 143 NAO e do dropbear: ela e servida
+# pelo nginx, que faz proxy WebSocket para o `ws` na 10015, e o `ws` entrega
+# no dropbear 109. Assim o cliente SSH-over-WS usa a 143 e o dropbear fica
+# fechado atras do proxy.
+sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS=""|' /etc/default/dropbear
+# Libera a 143 no firewall (quem escuta nela e o nginx) e persiste
 iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
     iptables -I INPUT -p tcp --dport 143 -j ACCEPT
 netfilter-persistent save >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl restart dropbear 2>/dev/null || true
 systemctl status dropbear --no-pager -l 2>/dev/null | head -8 || true
-print_success "Dropbear (109 + 143)"
+print_success "Dropbear (109, atras do proxy WS na 143)"
 }
 
 clear
@@ -1269,15 +1385,30 @@ print_install "Porta 443: nginx (SSLH removido)"
         print_error "nginx -t falhou; 443 nao foi alterada"
         return 1
     fi
+
+    return 0
 }
 
+# O Squid saiu de proposito. O proxy do painel e o noobzvpns na 8080; manter
+# um proxy HTTP aberto na 3128 so servia para transformar o servidor em relay
+# publico. Esta funcao agora garante que ele NAO volte (inclusive em maquina
+# que ja tinha squid instalado de uma versao anterior).
 function ins_squid(){
 clear
-print_install "Instalando Squid Proxy (porta 3128)"
-    apt-get install "${APT_ARGS[@]}" squid >/dev/null 2>&1
-    fetch_file "media/squid.conf" "/etc/squid/squid.conf" >/dev/null 2>&1
-    systemctl restart squid >/dev/null 2>&1 || true
-    print_success "Squid Proxy (porta 3128)"
+print_install "Removendo Squid Proxy (proxy fica so na 8080)"
+    systemctl stop squid >/dev/null 2>&1 || true
+    systemctl disable squid >/dev/null 2>&1 || true
+    systemctl mask squid >/dev/null 2>&1 || true
+    # fecha a porta mesmo que o binario volte por dependencia
+    iptables -D INPUT -p tcp --dport 3128 -j ACCEPT 2>/dev/null || true
+    iptables -C INPUT -p tcp --dport 3128 -j DROP 2>/dev/null || \
+        iptables -I INPUT -p tcp --dport 3128 -j DROP 2>/dev/null || true
+    netfilter-persistent save >/dev/null 2>&1 || true
+    if ss -tln 2>/dev/null | grep -q ':3128 '; then
+        print_error "3128 ainda escutando"
+        return 1
+    fi
+    print_success "Squid desativado; proxy apenas na 8080"
 }
 
 function ins_restart(){
@@ -1307,7 +1438,10 @@ systemctl restart cron >/dev/null 2>&1 || true
     # "failed to initialize access logger > permission denied".
     mkdir -p /var/log/xray
     touch /var/log/xray/access.log /var/log/xray/error.log
-    chown -R root:root /var/log/xray
+    # O xray roda como www-data (User=www-data no xray.service). Se o log for
+    # de root, ele morre com "open /var/log/xray/access.log: permission denied"
+    # (status 23) e o servico entra em loop de falha.
+    chown -R www-data:www-data /var/log/xray
     chmod 755 /var/log/xray
     chmod 644 /var/log/xray/*.log
     systemctl restart xray >/dev/null 2>&1 || true
@@ -1338,7 +1472,7 @@ function menu(){
     cp -f "${SCRIPT_DIR}/media/"* /usr/local/share/BLAYLOOK/media/ 2>/dev/null || true
     cp -f "${SCRIPT_DIR}/media/snippets/"* /usr/local/share/BLAYLOOK/media/snippets/ 2>/dev/null || true
     cp -f "${SCRIPT_DIR}/slowdns/"* /usr/local/share/BLAYLOOK/slowdns/ 2>/dev/null || true
-    MENU_FILES="addhost addss addssh addtr addvless addws asu autobackup autokill autoreboot backup bw ceklim cekss cekssh cektr cekvless cekws change-color clearcache clearlog delexp delss delssh deltr delvless delws fixcert kacuk kontol limitspeed lock m-noob m-sshws m-ssws m-system m-trojan m-vless m-vmess member menu menu-backup prot renewss renewssh renewtr renewvless renewws restart restore run sdo speedtest tendang trial trialss trialtr trialvless trialws udepe unlock update-menu xp"
+    MENU_FILES="addhost addss addssh addtr addvless addws asu autobackup autokill autoreboot backup bw ceklim cekss cekssh cektr cekvless cekws change-color clearcache clearlog delexp delss delssh deltr delvless delws fixcert kacuk kontol limitspeed lock m-noob m-sshws m-ssws m-system m-trojan m-vless m-vmess member menu menu-backup portas prot renewss renewssh renewtr renewvless renewws restart restore run sdo speedtest tendang trial trialss trialtr trialvless trialws udepe unlock update-menu xp"
     for file in $MENU_FILES; do
         fetch_file "menu/$file" "/usr/local/bin/$file" >/dev/null 2>&1
         chmod +x "/usr/local/bin/$file" 2>/dev/null || true
@@ -1461,11 +1595,12 @@ print_install "Ativando servicos"
     systemctl restart cron >/dev/null 2>&1 || true
     systemctl restart ws >/dev/null 2>&1 || true
     systemctl restart stunnel4 >/dev/null 2>&1 || true
-    systemctl restart squid >/dev/null 2>&1 || true
     netfilter-persistent save >/dev/null 2>&1 || true
     netfilter-persistent reload >/dev/null 2>&1 || true
     print_success "Ativando servicos"
     clear
+
+    return 0
 }
 
 # Fingsi Install Script
@@ -1482,35 +1617,39 @@ clear
     echo "=============================================================="
     echo ""
 
-    step "1/29  Preparacao inicial do sistema"        first_setup
-    step "2/29  Nginx"                               nginx_install
-    step "3/29  Pacotes base"                        base_package
-    step "4/29  Speedtest Ookla"                     install_speedtest_ookla
-    step "5/29  Diretorios do Xray"                  make_folder_xray
-    step "6/29  Definir dominio"                     pasang_domain
-    step "7/29  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
-    step "8/29  Senha do root"                       password_default
-    step "9/29  Certificado SSL (Let's Encrypt)"     pasang_ssl
-    step "10/29 Core Xray"                           install_xray
-    step "11/29 Servidor SSH"                        ssh
-    step "12/29 UDP Mini"                            udp_mini
-    step "13/29 SlowDNS (dnstt)"                     ssh_slow
-    step "14/29 DNS do SlowDNS (Cloudflare)"         slowdns_dns
-    step "15/29 Configuracao do SSHD"                ins_SSHD
-    step "16/29 Dropbear"                            ins_dropbear
-    step "17/29 Stunnel4"                            ins_stunnel
-    step "18/29 SSLH"                                ins_sslh
-    step "19/29 Squid"                               ins_squid
-    step "20/29 Vnstat"                              ins_vnstat
-    step "21/29 OpenVPN"                             ins_openvpn
-    step "22/29 OpenVPN UDP 53"                      ins_openvpn_udp53
-    step "23/29 Backup automatico"                   ins_backup
-    step "24/29 Swap"                                ins_swab
-    step "25/29 Epro (limite de IP)"                 ins_epro
-    step "26/29 Reiniciar servicos"                  ins_restart
-    step "27/29 Menu"                                menu
-    step "28/29 Profile"                             profile
-    step "29/29 Servicos no boot"                    enable_services
+    step "1/28  Preparacao inicial do sistema"        first_setup
+    step "2/28  Nginx"                               nginx_install
+    step "3/28  Pacotes base"                        base_package
+    step "4/28  Speedtest Ookla"                     install_speedtest_ookla
+    step "5/28  Diretorios do Xray"                  make_folder_xray
+    step "6/28  Definir dominio"                     pasang_domain
+    step "7/28  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
+    step "8/28  Certificado SSL (Let's Encrypt)"     pasang_ssl
+    step "9/28 Core Xray"                           install_xray
+    step "10/28 Servidor SSH"                        ssh
+    step "11/28 UDP Mini"                            udp_mini
+    step "12/28 SlowDNS (dnstt)"                     ssh_slow
+    step "13/28 DNS do SlowDNS (Cloudflare)"         slowdns_dns
+    step "14/28 Configuracao do SSHD"                ins_SSHD
+    step "15/28 Dropbear"                            ins_dropbear
+    step "16/28 Stunnel4"                            ins_stunnel
+    step "17/28 SSLH"                                ins_sslh
+    step "18/28 Squid (desativar)"                    ins_squid
+    step "19/28 Vnstat"                              ins_vnstat
+    step "20/28 OpenVPN"                             ins_openvpn
+    step "21/28 OpenVPN UDP 53"                      ins_openvpn_udp53
+    step "22/28 Backup automatico"                   ins_backup
+    step "23/28 Swap"                                ins_swab
+    step "24/28 Epro (limite de IP)"                 ins_epro
+    step "25/28 Reiniciar servicos"                  ins_restart
+    step "26/28 Menu"                                menu
+    step "27/28 Profile"                             profile
+    step "28/28 Servicos no boot"                    enable_services
+
+    # Resumo: quantas etapas passaram e quais falharam. O setup NAO para por
+    # causa de uma etapa com erro, mas quem instalou precisa saber o que ficou
+    # pendente antes de a maquina reiniciar.
+    resumo_etapas
     restart_system
 }
 instal

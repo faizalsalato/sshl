@@ -169,9 +169,14 @@ key /etc/openvpn/easy-rsa/pki/private/vpn-server.key
 dh none
 ecdh-curve prime256v1
 tls-crypt /etc/openvpn/server/tls-crypt.key
-crl-verify /etc/openvpn/easy-rsa/pki/crl.pem
 data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
 auth SHA256
+# Login por usuario e senha do sistema (PAM), igual as portas 1194/2200.
+# verify-client-cert none = o cliente nao precisa de certificado, so do login.
+plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login
+verify-client-cert none
+username-as-common-name
+duplicate-cn
 push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 push "redirect-gateway def1 bypass-dhcp"
