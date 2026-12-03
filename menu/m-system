@@ -1,0 +1,385 @@
+#!/bin/bash
+# ============================================================================
+# BLAYLOOK VPN - Gerenciar sistema
+# ============================================================================
+
+NC='\033[0;37m'
+PURPLE='\033[0;34m'
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+ORANGE='\033[0;33m'
+grenbo='\e[92;1m'
+BIWhite='\e[1;97m'
+DIM='\033[2m'
+RESET='\033[0m'
+
+if locale charmap 2>/dev/null | grep -qi utf; then
+  TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"
+else
+  TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"
+fi
+WID=50
+# Cores em texto literal ('\033[1;93m'); o echo -e expande na saida. Entao
+# strip_ansi remove a forma literal E o escape real.
+strip_ansi() {
+  printf '%s' "$1" | sed \
+    -e 's/\x1b\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\033\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\e\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\E\[[0-9;]*[A-Za-z]//g'
+}
+# ${#s} conta caracteres (nao bytes) - com LC_ALL fixado em UTF-8.
+vis_len() { local LC_ALL=C.UTF-8 s; s=$(strip_ansi "$1"); printf '%d' "${#s}"; }
+# tr nao serve para repetir "─": opera em bytes e quebra o UTF-8.
+hline() { local i; for ((i = 0; i < $1; i++)); do printf '%s' "$2"; done; }
+pad_row() { local l n; l=$(vis_len "$1"); n=$((WID - l)); [ "$n" -lt 0 ] && n=0; printf '%s%*s' "$1" "$n" ''; }
+top()  { echo -e "\033[1;93m${TL}$(hline "$WID" "$HZ")${TR}${RESET}"; }
+bot()  { echo -e "\033[1;93m${BL}$(hline "$WID" "$HZ")${BR}${RESET}"; }
+head() { echo -e "\033[1;93m${VT}${RESET}\e[1;97;101m$(pad_row " $1")\e[0m\033[1;93m${VT}${RESET}"; }
+row()  { echo -e "\033[1;93m${VT}${RESET}$(pad_row " $1")\033[1;93m${VT}${RESET}"; }
+
+red() { echo -e "\\033[31;1m${*}\\033[0m"; }
+
+# Diretorio de midia (instalacao local ou /usr/local/share)
+media_dir() {
+  # Procura a pasta media em todos os lugares plausiveis. Antes so olhava
+  # /usr/local/share/BLAYLOOK/media, que pode nao existir: nesse caso os cp
+  # falhavam em silencio e a opcao 8 nao fazia nada.
+  local d
+  for d in /usr/local/share/BLAYLOOK/media \
+           /root/blaylook/media \
+           "$(dirname "$(readlink -f "$0")")/../media" \
+           /usr/local/media; do
+    if [ -d "$d" ]; then
+      echo "$d"
+      return 0
+    fi
+  done
+  echo "/usr/local/share/BLAYLOOK/media"
+}
+
+voltar() {
+  read -n 1 -s -r -p "Pressione qualquer tecla para voltar"
+  clear
+  m-system
+}
+
+# --- 1. Limpar cache ---------------------------------------------------------
+f_cache() {
+  clear
+  echo -e "${ORANGE}Limpando cache de pacotes...${RESET}"
+  apt-get clean -y >/dev/null 2>&1
+  apt-get autoclean -y >/dev/null 2>&1
+  sync
+  echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+  echo -e "${GREEN}Cache limpo.${RESET}"
+  voltar
+}
+
+# --- 2. Limpar logs ----------------------------------------------------------
+f_logs() {
+  clear
+  echo -e "${ORANGE}Limpando logs...${RESET}"
+  find /var/log -type f \( -name '*.log' -o -name '*.gz' -o -name '*.1' \) \
+       -exec truncate -s 0 {} \; 2>/dev/null
+  journalctl --rotate >/dev/null 2>&1 || true
+  journalctl --vacuum-time=1d >/dev/null 2>&1 || true
+  echo -e "${GREEN}Logs limpos.${RESET}"
+  voltar
+}
+
+# --- 3. Reinicio automatico --------------------------------------------------
+f_autoreboot() {
+  clear
+  echo -e "${ORANGE}Reinicio automatico diario${RESET}"
+  echo -e "${DIM}Atual: ${RESET}$(cat /etc/cron.d/daily_reboot 2>/dev/null | grep -v '^#' | command head -1 || echo 'nao configurado')"
+  echo ""
+  read -p " Hora do reinicio (0-23) ou ENTER para cancelar: " h
+  if [ -n "$h" ] && [ "$h" -ge 0 ] 2>/dev/null && [ "$h" -le 23 ] 2>/dev/null; then
+    echo "SHELL=/bin/sh" > /etc/cron.d/daily_reboot
+    echo "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin" >> /etc/cron.d/daily_reboot
+    echo "0 ${h} * * * root /sbin/shutdown -r now" >> /etc/cron.d/daily_reboot
+    chmod 644 /etc/cron.d/daily_reboot
+    echo -e "${GREEN}Reinicio diario agendado para ${h}:00.${RESET}"
+  else
+    echo -e "${DIM}Nada alterado.${RESET}"
+  fi
+  voltar
+}
+
+# --- 4. Monitorar banda ------------------------------------------------------
+f_bw() {
+  clear
+  if command -v vnstat >/dev/null 2>&1; then
+    vnstat -i "$(ip -4 route ls | awk '/default/ {print $5; exit}')" 2>/dev/null
+  else
+    echo -e "${ORANGE}vnstat nao instalado.${RESET}"
+    echo -e "${DIM}Instale com: apt-get install vnstat${RESET}"
+  fi
+  voltar
+}
+
+# --- 5. Limitar velocidade ---------------------------------------------------
+f_limitspeed() {
+  clear
+  echo -e "${ORANGE}Limitar velocidade por usuario${RESET}"
+  echo -e "${DIM}Requer wondershaper instalado.${RESET}"
+  if command -v wondershaper >/dev/null 2>&1; then
+    read -p " Interface (ex: eth0): " iface
+    read -p " Download em kbps: " dl
+    read -p " Upload em kbps: " ul
+    if [ -n "$iface" ] && [ -n "$dl" ] && [ -n "$ul" ]; then
+      wondershaper "$iface" "$dl" "$ul" && echo -e "${GREEN}Limite aplicado.${RESET}"
+    else
+      echo -e "${DIM}Nada alterado.${RESET}"
+    fi
+  else
+    echo -e "${RED}wondershaper ausente.${RESET}"
+  fi
+  voltar
+}
+
+# --- 6. SlowDNS --------------------------------------------------------------
+f_slowdns() {
+  clear
+  if [ -x /usr/local/bin/sdo ]; then
+    sdo
+  else
+    echo -e "${ORANGE}SlowDNS nao instalado.${RESET}"
+    echo -e "${DIM}Use a opcao de instalacao do menu principal.${RESET}"
+  fi
+  voltar
+}
+
+# --- 7. Corrigir dropbear ----------------------------------------------------
+f_dropbear() {
+  clear
+  echo -e "${ORANGE}Corrigindo Dropbear (porta 109)...${RESET}"
+  MEDIA_DIR="$(media_dir)"
+
+  # A 22 pertence ao sshd. O unit do pacote fixa DROPBEAR_PORT=22 no
+  # Environment, entao /etc/default/dropbear sozinho nao basta.
+  cat > /etc/default/dropbear <<'EOF'
+# Dropbear - porta 109 (a 22 pertence ao sshd)
+DROPBEAR_PORT=109
+DROPBEAR_RECEIVE_WINDOW=65536
+DROPBEAR_EXTRA_ARGS=""
+DROPBEAR_BANNER="/etc/issue.net"
+NO_START=0
+EOF
+  chmod 644 /etc/default/dropbear
+
+  mkdir -p /etc/systemd/system/dropbear.service.d
+  cat > /etc/systemd/system/dropbear.service.d/override.conf <<'EOF'
+[Service]
+Environment=DROPBEAR_PORT=109
+Environment=DROPBEAR_RECEIVE_WINDOW=65536
+EOF
+
+  [ -f "${MEDIA_DIR}/issue.net" ] && cp -f "${MEDIA_DIR}/issue.net" /etc/issue.net
+
+  systemctl daemon-reload
+  systemctl reset-failed dropbear >/dev/null 2>&1 || true
+  systemctl enable dropbear >/dev/null 2>&1
+  systemctl restart dropbear >/dev/null 2>&1
+  sleep 2
+
+  if systemctl is-active --quiet dropbear; then
+    echo -e "${GREEN}Dropbear ativo na 109.${RESET}"
+  else
+    echo -e "${RED}Falhou. Veja: journalctl -u dropbear -n 20${RESET}"
+  fi
+  voltar
+}
+
+# --- 8. Corrigir Haproxy/Nginx ----------------------------------------------
+# ATENCAO: neste servidor o nginx.conf e proprio (inclui conf.d e
+# sites-enabled). Sobrescrever derruba todos os vhosts. Aqui so o
+# conf.d/xray.conf e reinstalado, e o nginx.conf NUNCA e tocado.
+f_haproxy_nginx() {
+  clear
+  echo -e "${ORANGE}Corrigir Haproxy / Nginx${RESET}"
+  MEDIA_DIR="$(media_dir)"
+  domain=$(cat /etc/xray/domain 2>/dev/null)
+
+  if [ -z "$domain" ]; then
+    read -p " Dominio nao encontrado. Digite o dominio: " domain
+    [ -n "$domain" ] && echo "$domain" > /etc/xray/domain
+  fi
+  echo -e "${DIM}Dominio: ${domain}${RESET}"
+
+  # Backup antes de qualquer troca
+  ts=$(date +%Y%m%d_%H%M%S)
+  mkdir -p /root/_backup_menu_$ts
+  cp -a /etc/nginx/conf.d /root/_backup_menu_$ts/ 2>/dev/null
+  cp -a /etc/haproxy/haproxy.cfg /root/_backup_menu_$ts/ 2>/dev/null
+  echo -e "${DIM}Backup em /root/_backup_menu_$ts${RESET}"
+
+  # xray.conf: escuta 1010/1012/1013/81 (localhost), nao disputa 80/443
+  if [ -f "${MEDIA_DIR}/xray.conf" ]; then
+    cp -f "${MEDIA_DIR}/xray.conf" /etc/nginx/conf.d/xray.conf
+    sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
+  fi
+
+  # Portas extras do cartao (8080/8880/2082/8443/2087/2096/8081).
+  # Sem isso, o reload acima deixaria o cartao prometendo porta fechada.
+  if [ -f "${MEDIA_DIR}/ws-extra.conf" ]; then
+    cp -f "${MEDIA_DIR}/ws-extra.conf" /etc/nginx/conf.d/ws-extra.conf
+    sed -i "s/usa\.checker\.mobi/${domain}/g" /etc/nginx/conf.d/ws-extra.conf
+    mkdir -p /etc/nginx/snippets
+    if [ -f "${MEDIA_DIR}/snippets/xray-ws-locations.conf" ]; then
+      cp -f "${MEDIA_DIR}/snippets/xray-ws-locations.conf" \
+            /etc/nginx/snippets/xray-ws-locations.conf
+    fi
+  fi
+
+  if nginx -t >/dev/null 2>&1; then
+    systemctl reload nginx
+    echo -e "${GREEN}Nginx recarregado. Vhosts preservados.${RESET}"
+  else
+    echo -e "${RED}nginx -t falhou. Revertendo xray.conf.${RESET}"
+    rm -f /etc/nginx/conf.d/xray.conf
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx
+  fi
+
+  # Haproxy: so mexe se estiver instalado
+  if command -v haproxy >/dev/null 2>&1; then
+    if [ -f "${MEDIA_DIR}/haproxy.cfg" ]; then
+      cp -f "${MEDIA_DIR}/haproxy.cfg" /etc/haproxy/haproxy.cfg
+      sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
+      cat /etc/xray/xray.crt /etc/xray/xray.key 2>/dev/null | tee /etc/haproxy/hap.pem >/dev/null
+      if haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
+        systemctl restart haproxy
+        echo -e "${GREEN}Haproxy reiniciado.${RESET}"
+      else
+        echo -e "${RED}haproxy.cfg invalido. Nao reiniciado.${RESET}"
+      fi
+    fi
+  else
+    echo -e "${DIM}Haproxy nao instalado - ignorado.${RESET}"
+  fi
+  voltar
+}
+
+# --- 9. Corrigir todos os servicos ------------------------------------------
+# Reinicia apenas o que existe. Sem sobrescrever configuracao de nginx.
+f_todos() {
+  clear
+  echo -e "${ORANGE}Reiniciando servicos do BLAYLOOK...${RESET}"
+  for s in xray nginx dropbear stunnel4 squid \
+           openvpn-server@vpn openvpn-server@server-tcp openvpn-server@server-udp; do
+    if systemctl list-unit-files 2>/dev/null | grep -q "^${s}\.service"; then
+      systemctl restart "$s" >/dev/null 2>&1
+      if systemctl is-active --quiet "$s"; then
+        echo -e "  ${GREEN}OK${RESET}    $s"
+      else
+        echo -e "  ${RED}FALHA${RESET} $s"
+      fi
+    else
+      echo -e "  ${DIM}--    $s (nao instalado)${RESET}"
+    fi
+  done
+  echo ""
+  echo -e "${DIM}Vhosts e containers docker nao foram tocados.${RESET}"
+  voltar
+}
+
+# --- 10. Apagar usuarios Xray -----------------------------------------------
+# Remove os clientes do config.json mantendo o JSON valido para o xray.
+f_hapus() {
+  clear
+  echo -e "${RED}Apagar TODOS os usuarios Xray${RESET}"
+  echo -e "${DIM}Isto remove vless, vmess, trojan e shadowsocks do config.json.${RESET}"
+  echo -e "${DIM}As bases em /etc/{vless,vmess,trojan,shadowsocks} tambem.${RESET}"
+  echo ""
+  read -p " Digite CONFIRMAR para prosseguir: " c
+  if [ "$c" != "CONFIRMAR" ]; then
+    echo -e "${DIM}Cancelado.${RESET}"
+    voltar
+    return
+  fi
+
+  ts=$(date +%Y%m%d_%H%M%S)
+  cp -f /etc/xray/config.json "/root/config.json.bak-$ts" 2>/dev/null
+  echo -e "${DIM}Backup: /root/config.json.bak-$ts${RESET}"
+
+  python3 - <<'PY'
+import json, re, io, sys
+
+caminho = '/etc/xray/config.json'
+try:
+    bruto = io.open(caminho, encoding='utf-8').read()
+except Exception as e:
+    print('ERRO ao ler:', e); sys.exit(1)
+
+# O xray aceita linhas "#& user exp" entre os clientes, mas json.load nao.
+limpo = '\n'.join(l for l in bruto.splitlines() if not l.lstrip().startswith('#'))
+try:
+    cfg = json.loads(limpo)
+except Exception as e:
+    print('ERRO: config.json invalido:', e); sys.exit(1)
+
+removidos = 0
+for ib in cfg.get('inbounds', []):
+    st = ib.get('settings', {})
+    if 'clients' in st:
+        removidos += len(st['clients'])
+        st['clients'] = []
+
+io.open(caminho, 'w', encoding='utf-8', newline='\n').write(
+    json.dumps(cfg, indent=2, ensure_ascii=False) + '\n')
+print('clientes removidos:', removidos)
+PY
+
+  for db in /etc/vless/.vless.db /etc/vmess/.vmess.db /etc/trojan/.trojan.db /etc/shadowsocks/.shadowsocks.db; do
+    [ -f "$db" ] && : > "$db"
+  done
+
+  systemctl restart xray >/dev/null 2>&1
+  sleep 2
+  if systemctl is-active --quiet xray; then
+    echo -e "${GREEN}Todos os usuarios removidos. Xray ativo.${RESET}"
+  else
+    echo -e "${RED}Xray nao subiu. Restaure: cp /root/config.json.bak-$ts /etc/xray/config.json${RESET}"
+  fi
+  voltar
+}
+
+# --- Render ------------------------------------------------------------------
+clear
+top
+head "GERENCIAR SISTEMA"
+bot
+top
+row "${grenbo}1.${RESET}  \033[0;36mLIMPAR CACHE${RESET}"
+row "${grenbo}2.${RESET}  \033[0;36mLIMPAR LOGS${RESET}"
+row "${grenbo}3.${RESET}  \033[0;36mREINICIO AUTOMATICO${RESET}"
+row "${grenbo}4.${RESET}  \033[0;36mMONITORAR BANDA${RESET}"
+row "${grenbo}5.${RESET}  \033[0;36mLIMITAR VELOCIDADE${RESET}"
+row "${grenbo}6.${RESET}  \033[0;36mCRIAR SLOWDNS${RESET}"
+row "${grenbo}7.${RESET}  \033[0;36mCORRIGIR DROPBEAR${RESET}"
+row "${grenbo}8.${RESET}  \033[0;36mCORRIGIR HAPROXY/NGINX${RESET}"
+row "${grenbo}9.${RESET}  \033[0;36mREINICIAR SERVICOS${RESET}"
+row "${grenbo}10.${RESET} \033[0;36mAPAGAR USUARIOS XRAY${RESET}"
+row "${grenbo}0.${RESET}  \033[0;36mVOLTAR AO MENU${RESET}"
+bot
+echo ""
+echo -e " ${DIM}Instalado por Fahri Alimudin 082328013583${RESET}"
+echo ""
+read -p "  Selecione a opcao > " opt
+echo ""
+case $opt in
+  1)  clear; f_cache ;;
+  2)  clear; f_logs ;;
+  3)  clear; f_autoreboot ;;
+  4)  clear; f_bw ;;
+  5)  clear; f_limitspeed ;;
+  6)  clear; f_slowdns ;;
+  7)  clear; f_dropbear ;;
+  8)  clear; f_haproxy_nginx ;;
+  9)  clear; f_todos ;;
+  10) clear; f_hapus ;;
+  0)  clear; menu ;;
+  x)  clear; exit ;;
+  *)  clear; m-system ;;
+esac

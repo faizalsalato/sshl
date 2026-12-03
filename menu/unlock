@@ -1,0 +1,42 @@
+#!/bin/bash
+# pewarna hidup
+red='\e[1;31m'
+green='\e[1;32m'
+blue="\033[1;96m"
+NC='\e[0m'
+clear
+echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" | lolcat
+echo -e "\E[1;41;97m              DESBLOQUEAR CONTA SSH              \E[0m"
+echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" | lolcat    
+echo "USUARIO           DATA EXP.         STATUS"
+echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" | lolcat
+while read expired
+do
+AKUN="$(echo $expired | cut -d: -f1)"
+ID="$(echo $expired | grep -v nobody | cut -d: -f3)"
+exp="$(chage -l $AKUN | grep "Account expires" | awk -F": " '{print $2}')"
+status="$(passwd -S $AKUN | awk '{print $2}' )"
+if [[ $ID -ge 1000 ]]; then
+if [[ "$status" = "L" ]]; then
+printf "%-17s %2s %-17s %2s \n" "$AKUN" "$exp     " "BLOQUEADO"
+else
+printf "%-17s %2s %-17s %2s \n" "$AKUN" "$exp     " "DESBLOQUEADO"
+fi
+fi
+done < /etc/passwd
+echo -e "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" | lolcat
+echo ""
+read -p "Digite o usuario da conta: " username
+egrep "^$username" /etc/passwd >/dev/null
+passwd -u $username
+clear
+  echo " "
+  echo " "
+  echo " "
+  echo -e "\033[0;33m───────────────────\033[0m"
+  echo -e "Usuario ${blue}$username${NC} com sucesso ${green}UNLOCKED${NC}."
+  echo -e "Acesso do usuario ${blue}$username${NC} desbloqueado com sucesso"
+  echo -e "\033[0;33m───────────────────\033[0m"
+  echo ""
+read -n 1 -s -r -p "Pressione para voltar ao menu"
+menu

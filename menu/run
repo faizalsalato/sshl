@@ -1,0 +1,165 @@
+#!/bin/bash
+# ============================================================================
+# BLAYLOOK VPN - Painel de status dos servicos
+# Cada linha mostra o estado real do seu proprio servico.
+# ============================================================================
+
+DF='\e[39m'
+Bold='\e[1m'
+RED='\033[0;31m'
+green='\e[32m'
+PURPLE='\e[35m'
+cyan='\e[36m'
+LRED='\e[91m'
+Lgreen='\e[92m'
+Lyellow='\e[93m'
+NC='\e[0m'
+GREEN='\033[0;32m'
+ORANGE='\033[0;33m'
+LIGHT='\033[0;37m'
+grenbo='\e[92;1m'
+hijau='\033[92m'
+Blue='\033[36m'
+blue='\033[36m'
+yellow='\033[33m'
+DIM='\033[2m'
+
+if locale charmap 2>/dev/null | grep -qi utf; then
+  TL="╭"; TR="╮"; BL="╰"; BR="╯"; HZ="─"; VT="│"
+else
+  TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"
+fi
+
+WID=52
+# Cores aqui sao texto literal ('\e[32m'); quem expande e o echo -e. Entao
+# strip_ansi tem que remover a forma literal E o escape real.
+strip_ansi() {
+  printf '%s' "$1" | sed \
+    -e 's/\x1b\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\033\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\e\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\E\[[0-9;]*[A-Za-z]//g'
+}
+# ${#s} conta caracteres (nao bytes) - com LC_ALL fixado em UTF-8.
+vis_len() { local LC_ALL=C.UTF-8 s; s=$(strip_ansi "$1"); printf '%d' "${#s}"; }
+# tr nao serve para repetir "─": opera em bytes e quebra o UTF-8.
+hline() { local i; for ((i = 0; i < $1; i++)); do printf '%s' "$2"; done; }
+pad_row() { local l n; l=$(vis_len "$1"); n=$((WID - l)); [ "$n" -lt 0 ] && n=0; printf '%s%*s' "$1" "$n" ''; }
+row()  { echo -e "${hijau}${VT}${NC}$(pad_row " $1")${hijau}${VT}${NC}"; }
+top()  { echo -e "${hijau}${TL}$(hline "$WID" "$HZ")${TR}${NC}"; }
+bot()  { echo -e "${hijau}${BL}$(hline "$WID" "$HZ")${BR}${NC}"; }
+head() { echo -e "${hijau}${VT}${NC}\e[41m$(pad_row " $1")\e[0m${hijau}${VT}${NC}"; }
+
+on="${GREEN}[ON ]${NC}"
+off="${RED}[OFF]${NC}"
+
+is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+st() { if is_active "$1"; then printf '%s' "$on"; else printf '%s' "$off"; fi; }
+st_any() {
+  local s
+  for s in "$@"; do is_active "$s" && { printf '%s' "$on"; return; }; done
+  printf '%s' "$off"
+}
+st_file() { if [ -s "$1" ]; then printf '%s' "$on"; else printf '%s' "$off"; fi; }
+
+# --- Dados do sistema --------------------------------------------------------
+domain=$(cat /etc/xray/domain 2>/dev/null || echo '-')
+IPVPS=$(curl -4 -s --max-time 4 ipv4.icanhazip.com 2>/dev/null)
+[ -z "$IPVPS" ] && IPVPS=$(hostname -I 2>/dev/null | awk '{print $1}')
+# "command" forca o binario: head() e uma funcao deste script e
+# sequestraria esta chamada.
+OSNAME=$(grep -w PRETTY_NAME /etc/os-release 2>/dev/null | command head -1 | cut -d= -f2 | tr -d '"')
+
+# --- Portas efetivamente escutando -------------------------------------------
+porta_on() {
+  local proto="$1" p="$2"
+  if [ "$proto" = "udp" ]; then
+    ss -uln 2>/dev/null | grep -q ":${p} "
+  else
+    ss -tln 2>/dev/null | grep -q ":${p} "
+  fi
+}
+
+pista() {
+  local proto="$1" p="$2"
+  if porta_on "$proto" "$p"; then printf '%s' "$on"; else printf '%s' "$off"; fi
+}
+
+# --- Contas ------------------------------------------------------------------
+conta_proto() { grep "^$1 " /etc/xray/config.json 2>/dev/null | awk '{print $2}' | sort -u | wc -l; }
+n_vless=$(conta_proto '#&')
+n_vmess=$(conta_proto '###')
+n_trojan=$(conta_proto '#!')
+n_ss=$(conta_proto '#!#')
+n_ssh=$(awk -F: '$3>=1000 && $1!="nobody" && $7!~/nologin|false/ {print $1}' /etc/passwd 2>/dev/null | wc -l)
+
+api_on=$(pm2 jlist 2>/dev/null | grep -q '"name":"api-ssl".*"status":"online"' && printf '%s' "$on" || printf '%s' "$off")
+
+clear
+top
+head "INFORMACOES DO SISTEMA"
+bot
+top
+row "Sistema operacional ${blue}=${NC}${yellow} ${OSNAME}${NC}"
+row "IP do servidor      ${blue}=${NC}${yellow} ${IPVPS}${NC}"
+row "Dominio             ${blue}=${NC}${yellow} ${domain}${NC}"
+row "Kernel              ${blue}=${NC}${yellow} $(uname -r)${NC}"
+row "Uptime              ${blue}=${NC}${yellow} $(uptime -p 2>/dev/null | sed 's/^up //')${NC}"
+bot
+
+top
+head "SERVICOS (systemd)"
+bot
+top
+row "SSH (sshd)           ${blue}=${NC} $(st_any ssh sshd)   ${DIM}tcp/22${NC}"
+row "Dropbear             ${blue}=${NC} $(st dropbear)   ${DIM}tcp/109${NC}"
+row "Stunnel4             ${blue}=${NC} $(st stunnel4)   ${DIM}tcp/444${NC}"
+row "Squid                ${blue}=${NC} $(st squid)   ${DIM}tcp/3128${NC}"
+row "Nginx                ${blue}=${NC} $(st nginx)   ${DIM}tcp/80-443${NC}"
+row "Xray                 ${blue}=${NC} $(st xray)   ${DIM}tcp/10001-10008${NC}"
+row "OpenVPN UDP 53       ${blue}=${NC} $(st openvpn-server@vpn)   ${DIM}udp/53${NC}"
+row "OpenVPN TCP 1194     ${blue}=${NC} $(st openvpn-server@server-tcp)   ${DIM}tcp/1194${NC}"
+row "OpenVPN UDP 2200     ${blue}=${NC} $(st openvpn-server@server-udp)   ${DIM}udp/2200${NC}"
+row "API de gerenciamento ${blue}=${NC} ${api_on}   ${DIM}tcp/3001${NC}"
+row "Cron                 ${blue}=${NC} $(st cron)"
+row "Iptables (persist)   ${blue}=${NC} $(st netfilter-persistent)"
+bot
+
+top
+head "PORTAS ESCUTANDO"
+bot
+top
+row "SSH tcp/22           ${blue}=${NC} $(pista tcp 22)"
+row "Dropbear tcp/109     ${blue}=${NC} $(pista tcp 109)"
+row "Stunnel tcp/444      ${blue}=${NC} $(pista tcp 444)"
+row "Squid tcp/3128       ${blue}=${NC} $(pista tcp 3128)"
+row "Nginx tcp/80         ${blue}=${NC} $(pista tcp 80)"
+row "Nginx tcp/443        ${blue}=${NC} $(pista tcp 443)"
+row "OpenVPN udp/53       ${blue}=${NC} $(pista udp 53)"
+row "OpenVPN tcp/1194     ${blue}=${NC} $(pista tcp 1194)"
+row "OpenVPN udp/2200     ${blue}=${NC} $(pista udp 2200)"
+row "API tcp/3001         ${blue}=${NC} $(pista tcp 3001)"
+bot
+
+top
+head "CONTAS"
+bot
+top
+row "SSH / OVPN / UDP     ${blue}=${NC}${yellow} ${n_ssh}${NC}"
+row "VMESS  WS+gRPC       ${blue}=${NC}${yellow} ${n_vmess}${NC}"
+row "VLESS  WS+gRPC       ${blue}=${NC}${yellow} ${n_vless}${NC}"
+row "TROJAN WS+gRPC       ${blue}=${NC}${yellow} ${n_trojan}${NC}"
+row "SHADOW WS+gRPC       ${blue}=${NC}${yellow} ${n_ss}${NC}"
+bot
+
+top
+head "SUPORTE"
+bot
+top
+row "SUPORTE   ${blue}=${NC} ST FAHRI ALIMUDIN"
+row "WHATSAPP  ${blue}=${NC} 082328013583"
+bot
+echo ""
+read -n 1 -s -r -p "Pressione qualquer tecla para voltar ao menu"
+clear
+menu

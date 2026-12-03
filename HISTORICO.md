@@ -1,0 +1,184 @@
+# 📜 HISTÓRICO DO PROJETO BLAYLOOK VPN
+
+> Documento de contexto para continuar o trabalho no servidor (Linux).
+
+---
+
+## 🎯 Resumo do Projeto
+
+Script auto-instalador de VPN (SSH + Xray) baseado no `fahrialimudin/autoscript-vip`,
+renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
+
+- **Domínio:** `usa.checker.mobi`
+- **IP do VPS:** `192.241.137.170`
+- **Usuário SSH:** `root` / senha `sakr`
+- **SO:** Ubuntu 24.04.4 LTS (x86_64)
+
+---
+
+## 🕐 Linha do Tempo (o que foi feito)
+
+1. **Remoção das URLs do GitHub** — instalação 100% local
+2. **Renomeação do projeto** — `autoscript-vip` → `BLAYLOOK`
+3. **Documentação de portas** no README
+4. **Correção do UDP Custom** — porta 53 UDP
+5. **Stunnel4** adicionado na porta 444
+6. **SSLH** adicionado na porta 443 (multiplexador)
+7. **Squid** adicionado na porta 3128
+8. **NoobzVPN** corrigido (binário + config)
+9. **WS Proxy** — recompilado (Go→Python, formato faizalsalato)
+10. **SlowDNS** — recompilado + corrigido para apontar ao Dropbear
+11. **Xray** — UUIDs reais restaurados (correção crítica)
+12. **Menu** — bordas adaptáveis + 21 opções
+13. **Nginx/Haproxy** — `proxy_protocol` restaurado no listener (correção crítica)
+14. **Xray config.json** — restaurados marcadores `#vless`/`#vmess`/... + UUID "terr" (correção crítica)
+15. **Portas** — Xray TLS movido para 8443; 443 dedicada ao SSLH; swap 4GB
+16. **Nginx `location /`** — painel servido para HTTP normal; SSH-WS só com upgrade (corrige "bad 400")
+17. **Porta 143** — proxy WebSocket (faizalsalato) → dropbear 109 (dropbear só na 109)
+18. **SlowDNS** — consertado túnel local (client → 127.0.0.1:5300); documentado NS record para Cloudflare
+19. **OpenVPN UDP 53** — corrigido conflito NAT (removeu redirect 53→5300 do SlowDNS; 53 agora é do OpenVPN)
+20. **OpenVPN ultra-fast** — DCO ativo + BBR + buffers 64MB + sysctl tuning + reneg-sec 0/mssfix 0
+
+---
+
+## 🔧 Correções Críticas (causa → solução)
+
+### 1. Xray "conecta e não gera dados"
+- **Causa:** UUIDs dos clientes foram substituídos por placeholder `1d1c1d94-...`
+  quando reescrevi o config.json. Log: `invalid request user id`.
+- **Solução:** Restaurados UUIDs reais do `config.json.bak`.
+
+### 2. SlowDNS "não conecta"
+- **Causa:** `dnstt-server` apontava para `127.0.0.1:443` (SSLH), que não
+  envia banner SSH imediatamente (faz probe).
+- **Solução:** Apontar para `127.0.0.1:109` (Dropbear), que envia banner imediato.
+
+### 3. WS Proxy crash (SIGILL)
+- **Causa:** binário Go compilado com instruções AVX2 incompatíveis com a CPU.
+- **Solução:** Recompilado com `GOAMD64=v1` + depois trocado por Python puro.
+
+### 4. Stunnel4 falhou
+- **Causa:** opção `NO_TLSv1.1` não suportada no Ubuntu 24.04.
+- **Solução:** Removida a opção.
+
+### 5. SlowDNS namespace errado
+- **Causa:** `dns.usa.checker.mobi` vs `dns.checker.mobi` (registro NS no Cloudflare).
+- **Solução:** voltou para `dns.usa.checker.mobi`.
+
+### 6. Xray "conecta e não gera dados" (regressão — proxy_protocol)
+- **Causa:** o arquivo vivo `/etc/nginx/conf.d/xray.conf` perdeu a opção
+  `proxy_protocol` nos `listen` das portas **1010/1012/1013**, enquanto o
+  HAProxy envia `send-proxy` (cabeçalho PROXY protocol v1) para esses backends.
+  Resultado: o nginx lia a linha `PROXY TCP4 ...` como requisição HTTP inválida
+  e respondia **400 Bad Request** → o cliente conectava (TCP/TLS via HAProxy)
+  mas nenhum dado passava pelo túnel WS/gRPC.
+- **Solução:** restaurar `proxy_protocol` nos 3 `listen` e `nginx -s reload`
+  + `systemctl restart haproxy`. O template correto já está em
+  `media/xray.conf` (que o `setup.sh` copia e aplica `sed s/xxx/$domain/`).
+
+### 7. Xray "invalid request user id" (regressão — config.json sem marcadores)
+- **Causa:** o `media/config.json` (copiado pelo `init.sh`/`setup.sh` para
+  `/etc/xray/config.json`) foi reescrito como JSON "limpo", **sem** os
+  marcadores de comentário (`#vless`, `#vmess`, `#trojanws`, `#ssws`,
+  `#vlessgrpc`, `#vmessgrpc`, `#trojangrpc`, `#ssgrpc` e os de usuário
+  `#&`/`###`/`#!`/`#!#`). Os scripts de menu (`addvless`, `addws`, `addtr`,
+  `addss`, `trial*`) fazem `sed -i '/#vless$/a\...'` para inserir o UUID do
+  novo usuário — sem o marcador, o `sed` não encontra a linha e o UUID **nunca
+  é gravado**. Resultado: a conta é criada (link/`.db` gerados) mas o xray
+  rejeita a conexão com `invalid request user id` → "conecta e não gera dados".
+- **Solução:** reescrever `media/config.json` no formato com marcadores de
+  comentário (o xray aceita linhas `#...` no JSON) + re-adicionar a conta
+  `terr` (`164a045e-21d8-4157-8953-8e576771f704`). Validado com cliente real:
+  VLESS WS/gRPC e VMESS WS retornam `HTTP 204` (dados fluem).
+- **Contas ativas:** jone `f0154cc0-…` (VLESS), teel `c1b6f74d-…` (VMESS),
+  sers `1a490018-…` (SS), terr `164a045e-…` (VLESS), plughin `1d1c1d94-…` (default).
+
+### 8. Acesso 80/443 dava "400 Bad Request" (navegador)
+- **Causa:** o `location /` do nginx (porta 1010) encaminhava **todo** o tráfego
+  que não era `/vless`/`/vmess`/etc. para o proxy SSH-over-WebSocket (10015).
+  Requisição HTTP normal (navegador) não faz upgrade de WebSocket → o proxy
+  devolve banner SSH binário/trava (o nginx logava `upstream timed out` / 400).
+- **Solução:** `location /` agora serve o painel (`root /var/www/html`) e só
+  encaminha ao SSH-WS quando `Upgrade: websocket` está presente. Adicionado
+  `root`/`index` também no bloco gRPC (1013) para o 443 TLS servir o painel.
+
+### 9. SlowDNS "não conecta" (regressão — client loopback)
+- **Causa:** o `dnstt-client` local enviava queries DNS para
+  `192.241.137.170:53` (IP público). Tráfego originado localmente **não passa**
+  pelo chain `PREROUTING` do iptables, portanto o `REDIRECT 53→5300` não o
+  capturava. Como nada escuta em `0.0.0.0:53` (só systemd-resolved nos
+  127.0.0.x), o cliente nunca alcançava o `dnstt-server:5300`. A sessão iniciava
+  (`begin session`) mas nenhum dado trafegava → "não conecta".
+- **Solução:** apontar o `dnstt-client` diretamente para `127.0.0.1:5300`
+  (servidor local), em vez de `192.241.137.170:53`. Com isso o túnel local
+  (127.0.0.1:88 → SSH via DNS) funciona.
+- **Para clientes externos (SlowDNS real):** é necessário criar os registros
+  DNS no Cloudflare (zona `checker.mobi`):
+  1. **A record:** `ns-usa.checker.mobi` → `192.241.137.170`
+  2. **NS record:** `dns.usa.checker.mobi` → `ns-usa.checker.mobi`
+  Sem esse NS record, o `dnstt-client` externo não consegue resolver o
+  servidor via DNS.
+
+---
+
+## 📊 Arquitetura Final (portas e serviços)
+
+| Porta | Serviço | Fluxo |
+|-------|---------|-------|
+| 22, 2222, 2223 | OpenSSH | direto |
+| 109 | Dropbear | direto (backend de tudo) |
+| 143 | WS Proxy (Python) | SSH over WS → dropbear 109 |
+| 443 | SSLH | ssh→109, tls→8443, resto→80 |
+| 8443 | HAProxy | Xray TLS (WS/gRPC) |
+| 444 | Stunnel4 | TLS → Dropbear 109 |
+| 80, 8880 | Python WS Proxy | WS → Dropbear 109 |
+| 3128 | Squid | proxy HTTP |
+| 8080, 7443 | NoobzVPN | OpenConnect |
+| 1194, 2200 | OpenVPN | TCP/UDP |
+| 5300 UDP | SlowDNS (dnstt) | → Dropbear 109 |
+| 53 UDP | UDP Custom | redirect → 5300 |
+| 7100-7300 UDP | BadVPN/UDP-mini | |
+| 81 | Nginx painel | SSL |
+| 10001-10008 | Xray | Vless/Vmess/Trojan/SS (WS+gRPC) |
+
+---
+
+## 👤 UUIDs dos Clientes (Xray)
+
+| Usuário | UUID | Protocolo |
+|---------|------|-----------|
+| jone | `f0154cc0-64d1-4060-a08f-97ff9777bf45` | VLESS |
+| teel | `c1b6f74d-157e-4619-8605-1a8233bb73bc` | VMESS |
+| sers | `1a490018-bbac-40ea-bc3e-4170f2f85fec` | Shadowsocks |
+| plughin | `1d1c1d94-6987-4658-a4dc-8821a30fe7e0` | VLESS/VMESS |
+
+**PubKey SlowDNS:** `e01b21ac80d1630296d0bb3f1485c6d47b9422d7b0a8b431ca280bb85a11ce52`
+
+---
+
+## 📁 Arquivos importantes
+
+| Arquivo | Descrição |
+|---------|-----------|
+| `init.sh` | Script principal (instala tudo + correções) |
+| `setup.sh` | Instalador original |
+| `media/config.json` | Xray (UUIDs reais + marcadores `#vless`/`#vmess`/... para o menu) |
+| `media/ws-proxy.py` | Python WS proxy |
+| `media/stunnel.conf` | Stunnel 444 |
+| `media/squid.conf` | Squid 3128 |
+| `sslh-default` | SSLH config |
+| `slowdns/server` | dnstt-server → Dropbear 109 |
+| `slowdns/client` | dnstt-client → porta 88 |
+
+---
+
+## 🚀 Como continuar no servidor
+
+```bash
+ssh root@usa.checker.mobi
+cd /root/BLAYLOOK-novo
+bash init.sh   # reinstala tudo com correções
+```
+
+Para verificar status: `systemctl is-active <servico>`
+Para ver portas: `ss -tlnp` (TCP) / `ss -ulnp` (UDP)

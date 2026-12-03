@@ -1,0 +1,75 @@
+#!/bin/bash
+# ==========================================
+# Color
+RED='\033[0;31m'
+NC='\033[0m'
+GREEN='\033[0;32m'
+ORANGE='\033[0;33m'
+BLUE='\033[0;34m'
+PURPLE='\033[0;35m'
+CYAN='\033[0;36m'
+LIGHT='\033[0;37m'
+# ==========================================
+# Getting
+MYIP=$(wget -qO- ipinfo.io/ip);
+echo "Verificando VPS"
+IZIN=$( curl ipinfo.io/ip | grep $MYIP )
+if [ $MYIP = $MYIP ]; then
+echo -e "${NC}${GREEN}Permissao aceita...${NC}"
+else
+echo -e "${NC}${RED}Permissao negada!${NC}";
+echo -e "${NC}${LIGHT}Acesso negado!!"
+exit 0
+fi
+clear
+Green_font_prefix="\033[32m" && Red_font_prefix="\033[31m" && Green_background_prefix="\033[42;37m" && Red_background_prefix="\033[41;37m" && Font_color_suffix="\033[0m"
+Info="${Green_font_prefix}[ON]${Font_color_suffix}"
+Error="${Red_font_prefix}[OFF]${Font_color_suffix}"
+cek=$(cat /home/limit)
+NIC=$(ip -o $ANU -4 route show to default | awk '{print $5}');
+function start () {
+echo -e "Limitar velocidade geral"
+read -p "Download maximo (Kbps): " down
+read -p "Upload maximo (Kbps): " up
+if [[ -z "$down" ]] && [[ -z "$up" ]]; then
+echo > /dev/null 2>&1
+else
+echo "Iniciando configuracao"
+sleep 0.5
+wondershaper -a $NIC -d $down -u $up > /dev/null 2>&1
+systemctl enable --now wondershaper.service
+echo "start" > /home/limit
+echo "Concluido"
+fi
+}
+function stop () {
+wondershaper -ca $NIC
+systemctl stop wondershaper.service
+echo "Parando configuracao"
+sleep 0.5
+echo > /home/limit
+echo "Concluido"
+}
+if [[ "$cek" = "start" ]]; then
+sts="${Info}"
+else
+sts="${Error}"
+fi
+clear
+echo -e "=================================="
+echo -e "    Limite de banda $sts    "
+echo -e "=================================="
+echo -e "[1]. Ativar limite"
+echo -e "[2]. Desativar limite"
+echo -e "==============================="
+read -rp "Digite o numero correto : " -e num
+if [[ "$num" = "1" ]]; then
+start
+elif [[ "$num" = "2" ]]; then
+stop
+else
+clear
+echo " Numero invalido"
+menu
+fi
+

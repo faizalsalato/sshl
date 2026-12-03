@@ -1,0 +1,76 @@
+#!/bin/bash
+# Deteksi direktori media lokal
+if [ -n "${SCRIPT_DIR:-}" ] && [ -d "${SCRIPT_DIR}/media" ]; then
+    MEDIA_DIR="${SCRIPT_DIR}/media"
+elif [ -d "/usr/local/share/BLAYLOOK/media" ]; then
+    MEDIA_DIR="/usr/local/share/BLAYLOOK/media"
+elif [ -d "$(dirname "$0")/../media" ]; then
+    MEDIA_DIR="$(dirname "$0")/../media"
+elif [ -d "$(dirname "$0")/media" ]; then
+    MEDIA_DIR="$(dirname "$0")/media"
+else
+    echo "Diretorio media nao encontrado."
+    exit 1
+fi
+
+# Cota (limite GB) desativada - somente limite de IP e usado
+cd
+cp -f "${MEDIA_DIR}/limit-ip" /usr/bin/limit-ip
+chmod +x /usr/bin/*
+cd /usr/bin
+sed -i 's/\r//' limit-ip
+cd
+clear
+# // SERVICE LIMIT IP VMESS
+cat >/etc/systemd/system/vmip.service << EOF
+[Unit]
+Description=My
+ProjectAfter=network.target
+
+[Service]
+WorkingDirectory=/root
+ExecStart=/usr/bin/limit-ip vmip
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# // SERVICE LIMIT IP VLESS
+cat >/etc/systemd/system/vlip.service << EOF
+[Unit]
+Description=My
+ProjectAfter=network.target
+
+[Service]
+WorkingDirectory=/root
+ExecStart=/usr/bin/limit-ip vlip
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# // SERVICE LIMIT TROJAN
+cat >/etc/systemd/system/trip.service << EOF
+[Unit]
+Description=My
+ProjectAfter=network.target
+
+[Service]
+WorkingDirectory=/root
+ExecStart=/usr/bin/limit-ip trip
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl restart vmip
+systemctl enable vmip
+systemctl restart vlip
+systemctl enable vlip
+systemctl restart trip
+systemctl enable trip
+
+rm -rf /root/limmit

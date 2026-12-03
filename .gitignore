@@ -1,53 +1,41 @@
-# Build and Release Folders
-bin-debug/
-bin-release/
-[Oo]bj/
-[Bb]in/
-
-# Other files and folders
-.settings/
-
-# Executables
-*.swf
-*.air
-*.ipa
-*.apk
-
-# Project files
-backup/
-
-# Dependencies
-node_modules/
-
-# Environment (chaves secretas - nunca comitar!)
+# --- Segredos e credenciais ---------------------------------------------
 .env
+.env.*
+!.env.example
+*.ovpn
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*_rsa
+*_ed25519
+id_*
 
-# Python
+# --- Artefatos de deploy e diagnostico (contem IP e senha do servidor) ---
+_deploy/
+*.log
+_*.txt
+_*.py
+
+# --- Backups locais ------------------------------------------------------
+_backup_traducao/
+_backup_*/
+*.bak
+*.orig
+
+# --- Python / cache ------------------------------------------------------
 __pycache__/
 *.pyc
-*.pyo
-.venv/
-venv/
+.pytest_cache/
 
-# Backup files
-*.backup
-*.bkp
-
-# IDE / Editor
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
+# --- Sistema -------------------------------------------------------------
 .DS_Store
 Thumbs.db
+desktop.ini
+.perch/
 
-# Logs
-*.log
-log-install.txt
-install-vpn-*.log
-
-# Cache de downloads
-.vpn-cache/
+# --- Temporarios ---------------------------------------------------------
+*.tmp
+*.swp
+*~

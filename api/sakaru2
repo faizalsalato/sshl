@@ -41,17 +41,17 @@ cat > /home/vps/public_html/vmess-$login.txt << END
               XRAYS VMESS WS - blaylook VPN
 ====================================================================
 Remarks     : ${login}
-Domain      : ${DOMAIN}
+Dominio     : ${DOMAIN}
 IP          : ${IP}
 Port TLS    : ${tls_port}
 Port NoTLS  : ${nontls_port}
 UUID        : ${UUID}
 Alter ID    : 0
-Network     : ws
-Path        : /vmess
+Rede        : ws
+Caminho     : /vmess
 TLS         : tls
 Created     : ${CREATED}
-Expired     : ${EXP}
+Expira      : ${EXP}
 ====================================================================
 Link TLS    : ${link_tls}
 Link NoTLS  : ${link_notls}

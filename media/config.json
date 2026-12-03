@@ -1,0 +1,162 @@
+{
+  "log": {
+    "loglevel": "warning",
+    "error": "/var/log/xray/error.log",
+    "access": "/var/log/xray/access.log"
+  },
+  "policy": {
+    "levels": {
+      "0": {
+        "handshake": 4,
+        "connIdle": 300,
+        "bufferSize": 1024
+      }
+    }
+  },
+  "inbounds": [
+    {
+      "listen": "127.0.0.1",
+      "port": 10001,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {"id": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0", "email": "plughin"
+#vless
+#& teersd 2027-01-09
+},{"id": "acf2fc98-0f8d-46c3-b895-0e53899f8d3c","email": "teersd"
+#& faizal 2026-12-28
+},{"id": "34b6b6e4-4ac7-4f55-b1c8-7ae5a5b38106","email": "faizal"
+#& jone 2026-12-25
+},{"id": "f0154cc0-64d1-4060-a08f-97ff9777bf45", "email": "jone"
+        }
+        ]
+      },
+      "streamSettings": {"network": "ws", "wsSettings": {"path": "/vless"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10002,
+      "protocol": "vmess",
+      "settings": {
+        "clients": [
+          {"id": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0", "alterId": 0, "email": "plughin"
+#vmess
+### teel 2026-12-25
+},{"id": "c1b6f74d-157e-4619-8605-1a8233bb73bc", "alterId": 0, "email": "teel"
+        }
+        ]
+      },
+      "streamSettings": {"network": "ws", "wsSettings": {"path": "/vmess"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10003,
+      "protocol": "trojan",
+      "settings": {
+        "clients": [
+          {"password": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0"
+#trojanws
+#! tee 2028-06-23
+},{"password": "a4325df7-eac0-4bc5-bcd8-629843f1c7d7","email": "tee"
+        }
+        ],
+        "udp": true
+      },
+      "streamSettings": {"network": "ws", "wsSettings": {"path": "/trojan-ws"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10004,
+      "protocol": "shadowsocks",
+      "settings": {
+        "clients": [
+          {"method": "aes-128-gcm", "password": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0"
+#ssws
+#!# sers 2026-12-25
+},{"password": "1a490018-bbac-40ea-bc3e-4170f2f85fec", "method": "aes-128-gcm", "email": "sers"
+        }
+        ],
+        "network": "tcp,udp"
+      },
+      "streamSettings": {"network": "ws", "wsSettings": {"path": "/ss-ws"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10005,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {"id": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0", "email": "plughin"
+#vlessgrpc
+#& teersd 2027-01-09
+},{"id": "acf2fc98-0f8d-46c3-b895-0e53899f8d3c","email": "teersd"
+#& faizal 2026-12-28
+},{"id": "34b6b6e4-4ac7-4f55-b1c8-7ae5a5b38106","email": "faizal"
+#& jone 2026-12-25
+},{"id": "f0154cc0-64d1-4060-a08f-97ff9777bf45", "email": "jone"
+        }
+        ]
+      },
+      "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "vless-grpc"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10006,
+      "protocol": "vmess",
+      "settings": {
+        "clients": [
+          {"id": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0", "alterId": 0, "email": "plughin"
+#vmessgrpc
+### teel 2026-12-25
+},{"id": "c1b6f74d-157e-4619-8605-1a8233bb73bc", "alterId": 0, "email": "teel"
+        }
+        ]
+      },
+      "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "vmess-grpc"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10007,
+      "protocol": "trojan",
+      "settings": {
+        "clients": [
+          {"password": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0"
+#trojangrpc
+#! tee 2028-06-23
+},{"password": "a4325df7-eac0-4bc5-bcd8-629843f1c7d7","email": "tee"
+        }
+        ]
+      },
+      "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "trojan-grpc"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10008,
+      "protocol": "shadowsocks",
+      "settings": {
+        "clients": [
+          {"method": "aes-128-gcm", "password": "1d1c1d94-6987-4658-a4dc-8821a30fe7e0"
+#ssgrpc
+#!# sers 2026-12-25
+},{"password": "1a490018-bbac-40ea-bc3e-4170f2f85fec", "method": "aes-128-gcm", "email": "sers"
+        }
+        ],
+        "network": "tcp,udp"
+      },
+      "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "ss-grpc"}}
+    }
+  ],
+  "outbounds": [
+    {"protocol": "freedom", "settings": {}, "tag": "direct"},
+    {"protocol": "blackhole", "settings": {}, "tag": "blocked"}
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {"type": "field", "outboundTag": "blocked", "protocol": ["bittorrent"]},
+      {"type": "field", "outboundTag": "direct", "network": "tcp,udp"}
+    ]
+  }
+}

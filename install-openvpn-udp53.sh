@@ -53,14 +53,30 @@ if systemctl is-active systemd-resolved >/dev/null 2>&1; then
     systemctl restart systemd-resolved
 fi
 
-# Parar e desabilitar QUALQUER instância openvpn-server@ anterior
-# (o systemd reinicia serviços mortos — sem isso ela reconquista a porta 53)
+# Parar e desabilitar instâncias openvpn-server@ que possam estar de posse da
+# porta 53 (o systemd reinicia serviços mortos — sem isso ela reconquista a porta).
+# Preserva as instâncias TCP/UDP do setup.sh (server-tcp, server-udp): elas usam
+# 1194/tcp e 2200/udp e não disputam a 53.
 for u in $(systemctl list-units --all 'openvpn-server@*' --no-legend 2>/dev/null | awk '{print $1}'); do
+    case "$u" in
+        openvpn-server@server-tcp.service|openvpn-server@server-udp.service) continue ;;
+    esac
     systemctl stop "$u" 2>/dev/null || true
     systemctl disable "$u" >/dev/null 2>&1 || true
 done
 
-# Matar qualquer outro processo escutando na porta 53 (udp/tcp)
+# Matar qualquer outro processo escutando na porta 53 (udp/tcp).
+# Exceção: se o udp-custom (ePro) estiver configurado na 53 (instalação antiga),
+# ele é parado de forma controlada, não morto com SIGKILL, para não deixar
+# socket órfão no kernel. Se já estiver na 36712, nada é tocado.
+UDP_CUSTOM_WAS_ACTIVE=0
+if systemctl is-active --quiet udp-custom 2>/dev/null && ss -uln | grep -q ':53 '; then
+    UDP_CUSTOM_WAS_ACTIVE=1
+    info "udp-custom (ePro) esta na porta 53 — parando para liberar a porta."
+    systemctl stop udp-custom 2>/dev/null || true
+    systemctl disable udp-custom >/dev/null 2>&1 || true
+fi
+
 if command -v fuser >/dev/null 2>&1; then
     fuser -k 53/udp 2>/dev/null || true
     fuser -k 53/tcp 2>/dev/null || true
@@ -193,7 +209,9 @@ log "NAT configurado e persistido."
 info "Iniciando serviço OpenVPN..."
 # Garantia extra: nenhuma outra instância pode estar de posse da porta 53
 for u in $(systemctl list-units --all 'openvpn-server@*' --no-legend 2>/dev/null | awk '{print $1}'); do
-    [ "$u" = "openvpn-server@vpn.service" ] && continue
+    case "$u" in
+        openvpn-server@vpn.service|openvpn-server@server-tcp.service|openvpn-server@server-udp.service) continue ;;
+    esac
     systemctl stop "$u" 2>/dev/null || true
 done
 sleep 1
@@ -248,12 +266,19 @@ chmod 600 "$O"
 #------------------------------------------------------------------------------
 echo ""
 echo "============================================================"
-echo "  INSTALAÇÃO CONCLUÍDA"
+echo "  INSTALACAO CONCLUIDA"
 echo "============================================================"
-echo "  Servidor : ${SERVER_IP}:53/udp (túnel completo)"
+echo "  Servidor : ${SERVER_IP}:53/udp (tunel completo)"
 echo "  Rede VPN : ${VPN_CIDR}"
 echo "  Cliente  : /root/${CLIENT_NAME}.ovpn"
 echo ""
+if [ "$UDP_CUSTOM_WAS_ACTIVE" -eq 1 ]; then
+    echo "  ATENCAO: o udp-custom (ePro) estava na porta 53 e foi desativado."
+    echo "  Para reativar o SSH-over-UDP, mova-o para a 36712:"
+    echo "    /etc/udp/config.json  ->  {\"listen\": \":36712\", \"target\": \"127.0.0.1:22\", \"proto\": \"udp\"}"
+    echo "    systemctl enable --now udp-custom"
+    echo ""
+fi
 echo "  Baixe o arquivo .ovpn e importe no OpenVPN Connect:"
 echo "    scp root@${SERVER_IP}:/root/${CLIENT_NAME}.ovpn ."
 echo ""

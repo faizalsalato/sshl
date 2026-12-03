@@ -35,16 +35,16 @@ cat > /home/vps/public_html/vless-$login.txt << END
               XRAYS VLESS WS - blaylook VPN
 ====================================================================
 Remarks     : ${login}
-Domain      : ${DOMAIN}
+Dominio     : ${DOMAIN}
 IP          : ${IP}
 Port TLS    : 8443
 Port NoTLS  : 80
 UUID        : ${UUID}
-Encryption  : none
-Network     : ws
-Path        : /vless
+Criptografia: none
+Rede        : ws
+Caminho     : /vless
 Created     : ${CREATED}
-Expired     : ${EXP}
+Expira      : ${EXP}
 ====================================================================
 Link TLS    : ${link_tls}
 Link NoTLS  : ${link_notls}

@@ -1,0 +1,104 @@
+#!/bin/bash
+# ==========================================
+# Color
+grenbo="\e[92;1m"
+# ==========================================
+rm -rf /root/log-limit.txt
+touch /root/log-limit.txt
+clear
+Green_font_prefix="\033[32m" && Red_font_prefix="\033[31m" && Green_background_prefix="\033[42;37m" && Red_background_prefix="\033[41;37m" && Font_color_suffix="\033[0m"
+Info="${Green_font_prefix}🟢${Font_color_suffix}"
+Error="${Red_font_prefix}[🔴${Font_color_suffix}"
+cek=$(grep -c -E "^# Autokill" /etc/cron.d/tendang)
+if [[ "$cek" = "1" ]]; then
+sts="${Info}"
+else
+sts="${Error}"
+fi
+clear
+echo -e ""
+echo -e "\033[1;93m┌──────────────────────────────────────────┐\033[0m"
+echo -e "            Status do Autokill $sts           "
+echo -e "\033[1;93m└──────────────────────────────────────────┘\033[0m"
+echo -e "\033[1;93m┌──────────────────────────────────────────┐\033[0m"
+echo -e "       1. Autokill apos 1 minuto"
+echo -e "       2. Autokill apos 2 minutos"
+echo -e "       3. Autokill apos 3 minutos"
+echo -e "       4. Desativar Autokill"
+echo -e "       5. Sair"
+echo -e "\033[1;93m└──────────────────────────────────────────┘\033[0m"                                                                                               
+echo -e ""
+read -p "Selecione [1-4 ou x] :  " AutoKill
+echo -e ""
+case $AutoKill in
+                1)
+                echo -e ""
+                read -p "Maximo de logins simultaneos: " max
+                sleep 1
+                clear
+                echo > /etc/cron.d/tendang
+                echo "# Autokill" >>/etc/cron.d/tendang
+                echo "*/1 * * * *  root /usr/sbin/tendang $max" >>/etc/cron.d/tendang
+                echo -e ""
+                echo -e "\033[1;93m┌──────────────────────────────────────────┐\033[0m"
+                echo -e ""
+                echo -e "        Multilogin permitido : $max"
+                echo -e "        Autokill a cada     : 1 minuto"      
+                echo -e ""
+                echo -e "\033[1;93m└──────────────────────────────────────────┘\033[0m"                         read -n 1 -s -r -p "Pressione [ Enter ] para voltar ao menu"
+                menu                                
+                ;;
+                2)
+                echo -e ""
+                read -p "Maximo de logins simultaneos: " max
+                sleep 1
+                clear
+                echo > /etc/cron.d/tendang
+                echo "# Autokill" >>/etc/cron.d/tendang
+                echo "*/2 * * * *  root /usr/sbin/tendang $max" >>/etc/cron.d/tendang
+                echo -e ""
+                echo -e "\033[1;93m┌──────────────────────────────────────────┐\033[0m"
+                echo -e ""
+                echo -e "        Multilogin permitido : $max"
+                echo -e "        Autokill a cada     : 2 minutos"
+                echo -e ""
+                echo -e "\033[1;93m└──────────────────────────────────────────┘\033[0m"
+                read -n 1 -s -r -p "Pressione [ Enter ] para voltar ao menu"
+                menu
+                ;;
+                3)
+                echo -e ""
+                read -p "Maximo de logins simultaneos: " max
+                sleep 1
+                clear
+                echo > /etc/cron.d/tendang
+                echo "# Autokill" >>/etc/cron.d/tendang
+                echo "*/3 * * * *  root /usr/sbin/tendang $max" >>/etc/cron.d/tendang
+                echo -e ""
+                echo -e "\033[1;93m┌──────────────────────────────────────────┐\033[0m"
+                echo -e ""
+                echo -e "        Multilogin permitido : $max"
+                echo -e "        Autokill a cada     : 3 minutos"
+                echo -e ""
+                echo -e "\033[1;93m└──────────────────────────────────────────┘\033[0m"
+                read -n 1 -s -r -p "Pressione [ Enter ] para voltar ao menu"menu
+                menu
+                ;;
+                4)
+                clear
+                echo > /etc/cron.d/tendang
+                echo -e ""
+                echo -e "\033[1;93m┌──────────────────────────────────────────┐\033[0m"
+                echo -e ""
+                echo -e "        Autokill desativado  "
+                echo -e ""
+                echo -e "\033[1;93m└──────────────────────────────────────────┘\033[0m"
+                read -n 1 -s -r -p "Pressione [ Enter ] para voltar ao menu"
+                menu
+                ;;
+                x)
+                clear
+                exit
+                ;;
+        esac
+        

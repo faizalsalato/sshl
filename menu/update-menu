@@ -1,0 +1,79 @@
+#!/bin/bash
+# ============================================================================
+# update-menu - reinstala os menus a partir da pasta local do projeto
+#
+# Ordem de busca:
+#   1. /usr/local/share/BLAYLOOK  (instalacao "de sistema")
+#   2. /root/blaylook             (repo do projeto - caso deste servidor)
+#   3. ../media relativo ao script
+#
+# Destino: /usr/local/bin (onde o PATH acha, e onde os menus vivem aqui).
+# ============================================================================
+set -u
+
+achar_origem() {
+  local d
+  for d in /usr/local/share/BLAYLOOK /root/blaylook \
+           "$(dirname "$0")/.." "$(dirname "$(readlink -f "$0")")/.."; do
+    if [ -d "$d/menu" ]; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ORIGEM=$(achar_origem) || {
+  echo "Pasta dos menus nao encontrada."
+  echo "Procurei em: /usr/local/share/BLAYLOOK, /root/blaylook"
+  exit 1
+}
+
+DEST=/usr/local/bin
+[ -d /usr/local/sbin ] && [ ! -w "$DEST" ] && DEST=/usr/local/sbin
+
+clear
+echo -e "\033[1;36m============================================\033[0m"
+echo "        ATUALIZAR MENUS (LOCAL)"
+echo -e "\033[1;36m============================================\033[0m"
+echo " origem: $ORIGEM/menu"
+echo " destino: $DEST"
+echo ""
+
+MENU_FILES="addhost addss addssh addtr addvless addws asu autobackup autokill
+autoreboot backup bw ceklim cekss cekssh cektr cekvless cekws change-color
+clearcache clearlog delexp delss delssh deltr delvless delws fixcert kacuk
+kontol limitspeed lock m-noob m-sshws m-ssws m-system m-trojan m-vless
+m-vmess member menu menu-backup prot renewss renewssh renewtr renewvless
+renewws restart restore run sdo speedtest tendang trial trialss trialtr
+trialvless trialws udepe unlock xp"
+
+n=0
+skip=0
+for file in $MENU_FILES; do
+  if [ -f "$ORIGEM/menu/$file" ]; then
+    # normaliza CRLF antes de instalar: script com \r nao roda
+    sed -i 's/\r$//' "$ORIGEM/menu/$file" 2>/dev/null
+    install -m 755 "$ORIGEM/menu/$file" "$DEST/$file" 2>/dev/null \
+      && n=$((n + 1)) \
+      || echo "  FALHOU: $file"
+  else
+    skip=$((skip + 1))
+  fi
+done
+
+echo ""
+echo -e "\033[1;32m$n menus atualizados em $DEST\033[0m"
+[ "$skip" -gt 0 ] && echo "  ($skip nao encontrados na origem)"
+
+echo ""
+echo "verificando sintaxe..."
+bad=0
+for file in $MENU_FILES; do
+  [ -f "$DEST/$file" ] || continue
+  bash -n "$DEST/$file" 2>/dev/null || { echo "  ERRO: $file"; bad=$((bad + 1)); }
+done
+[ "$bad" -eq 0 ] && echo "  todos OK" || echo "  $bad com erro"
+
+sleep 2
+menu

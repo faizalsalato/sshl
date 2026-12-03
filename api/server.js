@@ -2,6 +2,37 @@
 // server.js - API VPN v2.1 (12 protocolos - todos via sakaru*)
 // ===================================================================
 
+// Carrega /opt/api-ssl/.env (API_KEY, API_PORT) sem depender de dotenv
+(function carregarEnv() {
+  const fs = require('fs');
+  const path = require('path');
+  const arquivos = [
+    path.join(__dirname, '.env'),
+    '/opt/api-ssl/.env',
+    '/etc/api-ssl/.env'
+  ];
+  for (const f of arquivos) {
+    try {
+      if (!fs.existsSync(f)) continue;
+      const linhas = fs.readFileSync(f, 'utf8').split(/\r?\n/);
+      for (const linha of linhas) {
+        const l = linha.trim();
+        if (!l || l.startsWith('#')) continue;
+        const i = l.indexOf('=');
+        if (i < 1) continue;
+        const chave = l.slice(0, i).trim();
+        let valor = l.slice(i + 1).trim();
+        if ((valor.startsWith('"') && valor.endsWith('"')) ||
+            (valor.startsWith("'") && valor.endsWith("'"))) {
+          valor = valor.slice(1, -1);
+        }
+        if (process.env[chave] === undefined) process.env[chave] = valor;
+      }
+      break;
+    } catch (e) { /* segue para o proximo */ }
+  }
+})();
+
 const express = require('express');
 const { execFile } = require('child_process');
 const rateLimit = require('express-rate-limit');

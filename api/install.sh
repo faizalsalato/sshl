@@ -1,16 +1,17 @@
-#!/bin/bash
+﻿#!/bin/bash
 # ============================================================
 # api/install.sh - Instalador da API Node.js VPN
 # ============================================================
 # Instala dependencias, server.js e configura PM2
-# Uso: API_KEY="sua_chave" API_PORT=3000 bash api/install.sh
+# Uso: API_KEY="sua_chave" API_PORT=3001 bash api/install.sh
 # ============================================================
 set -euo pipefail
 
 API_KEY="${API_KEY:-sakr}"
-API_PORT="${API_PORT:-3000}"
+API_PORT="${API_PORT:-3001}"
 API_DIR="${API_DIR:-/opt/api-ssl}"
 GIT_BASE="${GIT_BASE:-raw.githubusercontent.com/faizalsalato/ssh/main}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'; NC='\033[0m'
 
@@ -24,14 +25,41 @@ log_info "Instalando API VPN na porta ${API_PORT}..."
 mkdir -p "${API_DIR}"
 cd "${API_DIR}"
 
-# 2. Baixar server.js
-log_info "Baixando server.js..."
-curl -fsSL "https://${GIT_BASE}/api/server.js" -o "${API_DIR}/server.js" || {
-    log_err "Falha ao baixar server.js"
-    exit 1
-}
+# 2. server.js: usa o local (tem o carregador de .env) e so baixa se faltar
+log_info "Preparando server.js..."
+ORIGEM_SERVER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/server.js"
+if [ -f "$ORIGEM_SERVER" ]; then
+    cp -f "$ORIGEM_SERVER" "${API_DIR}/server.js"
+    log_ok "server.js copiado do pacote local"
+else
+    curl -fsSL "https://${GIT_BASE}/api/server.js" -o "${API_DIR}/server.js" || {
+        log_err "Falha ao obter server.js"
+        exit 1
+    }
+    log_ok "server.js baixado"
+fi
 chmod 644 "${API_DIR}/server.js"
-log_ok "server.js baixado"
+
+# 2b. Instalar os wrappers sakaru* em /usr/bin
+# server.js executa /usr/bin/sakaru, /usr/bin/sakaru2 ... /usr/bin/sakaru12.
+# Sem eles a API sobe mas toda chamada de protocolo falha.
+log_info "Instalando wrappers sakaru* em /usr/bin..."
+SAKARU_FALTANDO=0
+for n in "" 2 3 4 5 6 7 8 9 10 11 12; do
+    nome="sakaru${n}"
+    destino="/usr/bin/${nome}"
+    if [ -f "${SCRIPT_DIR}/${nome}" ]; then
+        install -m 755 "${SCRIPT_DIR}/${nome}" "$destino"
+    else
+        curl -fsSL "https://${GIT_BASE}/api/${nome}" -o "$destino" \
+            && chmod 755 "$destino" || { log_err "Falha ao obter ${nome}"; SAKARU_FALTANDO=1; }
+    fi
+done
+if [ "$SAKARU_FALTANDO" -eq 1 ]; then
+    log_err "Alguns wrappers sakaru* nao foram instalados — a API vai falhar nesses protocolos."
+else
+    log_ok "12 wrappers sakaru* instalados em /usr/bin"
+fi
 
 # 3. Criar package.json se nao existir
 if [ ! -f "${API_DIR}/package.json" ]; then

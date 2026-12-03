@@ -1,0 +1,29 @@
+#!/bin/bash
+MYIP=$(wget -qO- ipinfo.io/ip);
+clear
+function notif_clearcache() {
+    green "Notif AddHost Tele"
+    sleep 2
+URL="$URL"
+TEXT="
+<code>◇━━━━━━━━━━━━━━◇</code>
+<b>  ⚠️LIMPEZA DE CACHE⚠️</b>
+<b>     Limpar cache do VPS</b>
+<code>◇━━━━━━━━━━━━━━◇</code>
+<code>Cache limpo</code>
+<code>◇━━━━━━━━━━━━━━◇</code>
+"
+}
+echo "Verificando VPS"
+clear
+echo ""
+echo ""
+echo -e "[ \033[32mInfo\033[0m ] Limpando cache da RAM"
+echo 1 > /proc/sys/vm/drop_caches
+sleep 3
+echo -e "[ \033[32mok\033[0m ] Cache limpo"
+notif_clearcache
+echo ""
+echo -e " ${GREEN} Voltando ao menu em 2 seg ${NC}"
+sleep 1
+menu

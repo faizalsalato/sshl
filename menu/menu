@@ -1,0 +1,213 @@
+#!/bin/bash
+# ============================================================================
+# BLAYLOOK VPN - Menu Principal
+# Painel unico: status real dos servicos, contas por protocolo, navegacao.
+# ============================================================================
+
+# --- Cores -------------------------------------------------------------------
+y='\033[1;33m'
+YELL='\033[1;33m'
+CYAN='\033[0;36m'
+RED='\033[0;31m'
+NC='\033[0;34m'
+green='\033[0;32m'
+grenbo='\e[92;1m'
+p='\033[0;37m'
+W='\033[0;37m'
+RESET='\033[0m'
+DIM='\033[2m'
+
+# Tema opcional: sobrescreve as cores acima
+[ -f /etc/BLAYLOOK/menu-color.conf ] && . /etc/BLAYLOOK/menu-color.conf
+
+# --- Caracteres de caixa (UTF-8 com fallback ASCII) --------------------------
+if locale charmap 2>/dev/null | grep -qi utf; then
+  TL="╭"; TR="╮"; BL="╰"; BR="╯"
+  HZ="─"; VT="│"; D1="═"
+else
+  TL="+"; TR="+"; BL="+"; BR="+"; HZ="-"; VT="|"; D1="="
+fi
+
+WID=64   # largura interna da caixa
+
+# --- Alinhamento -------------------------------------------------------------
+# ATENCAO: as cores deste arquivo sao TEXTO LITERAL ('\033[0;31m'), nao o byte
+# ESC. Quem converte e o echo -e na hora de imprimir. Logo pad_row recebe a
+# forma literal, e strip_ansi precisa remover as DUAS formas: o escape real
+# (quando a variavel ja foi expandida) e a forma literal. Sem isso o sed nao
+# casa nada, o comprimento sai inflado e a linha encolhe.
+strip_ansi() {
+  printf '%s' "$1" | sed \
+    -e 's/\x1b\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\033\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\e\[[0-9;]*[A-Za-z]//g' \
+    -e 's/\\E\[[0-9;]*[A-Za-z]//g'
+}
+
+# ${#s} conta CARACTERES, nao bytes - mas so se o locale do processo for UTF-8.
+# LC_ALL fixado aqui para nao depender do ambiente de quem chama o menu.
+# wc -c NAO serve: conta bytes, e "─" tem 3.
+vis_len() {
+  local LC_ALL=C.UTF-8 s
+  s=$(strip_ansi "$1")
+  printf '%d' "${#s}"
+}
+
+# hline repete um caractere multibyte N vezes. tr nao serve: ele opera em
+# bytes e destrocaria o UTF-8 de "─".
+hline() { local i; for ((i = 0; i < $1; i++)); do printf '%s' "$2"; done; }
+
+pad_row() {
+  local t="$1" l n
+  l=$(vis_len "$t")
+  n=$((WID - l))
+  [ "$n" -lt 0 ] && n=0
+  printf '%s%*s' "$t" "$n" ''
+}
+
+row()    { echo -e "${NC} ${VT}$(pad_row " $1")${NC}${VT}"; }
+rowc()   { echo -e "${NC} ${VT}$(pad_row "$1")${NC}${VT}"; }
+top()    { echo -e "${NC} ${TL}$(hline "$WID" "$HZ")${TR}"; }
+bot()    { echo -e "${NC} ${BL}$(hline "$WID" "$HZ")${BR}"; }
+title()  { echo -e "${NC} ${VT}\e[1;97;101m$(pad_row " $1")\e[0m${NC}${VT}"; }
+
+# --- Status de servico -------------------------------------------------------
+is_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+s_on() {
+  if is_active "$1"; then echo "${green}ON${RESET}"; else echo "${RED}OFF${RESET}"; fi
+}
+s_any() {
+  local s
+  for s in "$@"; do
+    if is_active "$s"; then echo "${green}ON${RESET}"; return; fi
+  done
+  echo "${RED}OFF${RESET}"
+}
+
+# --- Coleta de dados ---------------------------------------------------------
+IPVPS=$(curl -4 -s --max-time 4 ipv4.icanhazip.com 2>/dev/null)
+[ -z "$IPVPS" ] && IPVPS=$(hostname -I 2>/dev/null | awk '{print $1}')
+
+domain=$(cat /etc/xray/domain 2>/dev/null)
+[ -z "$domain" ] && domain=$(cat /root/domain 2>/dev/null)
+[ -z "$domain" ] && domain='-'
+
+# "command" forca o binario: top() e head() sao funcoes deste script e
+# sequestrariam estas chamadas (top -bn1 virava o desenho da caixa).
+MODEL=$(grep -w PRETTY_NAME /etc/os-release 2>/dev/null | command head -1 | cut -d= -f2 | tr -d '"')
+CORE=$(nproc 2>/dev/null || grep -c '^cpu[0-9]' /proc/stat)
+DATEVPS=$(date +'%d-%m-%Y')
+TIMEZONE=$(date +'%H:%M:%S')
+SERONLINE=$(uptime -p 2>/dev/null | sed 's/^up //')
+
+tram=$(free -m | awk 'NR==2{print $2}')
+uram=$(free -m | awk 'NR==2{print $3}')
+pram=$(free -m | awk 'NR==2{printf "%.0f", ($3/$2)*100}')
+LOADCPU=$(command top -bn1 2>/dev/null | awk '/Cpu/ {printf "%.1f", 100 - $8}')
+[ -z "$LOADCPU" ] && LOADCPU='-'
+
+# --- Contas por protocolo ----------------------------------------------------
+# O config.json NAO usa marcadores de comentario (#&, ###, #!, #!#). Os clientes
+# ficam em inbounds[].settings.clients[].email, e cada usuario aparece 2x
+# (inbound WS + inbound gRPC). Contar email unico por protocolo e o correto.
+conta_proto() {
+  local proto="$1"
+  command -v jq >/dev/null 2>&1 || { echo 0; return; }
+  jq -r --arg p "$proto" '
+    [ .inbounds[]? | select(.protocol == $p) | .settings.clients[]?.email ]
+    | map(select(. != null and . != "")) | unique | length
+  ' /etc/xray/config.json 2>/dev/null || echo 0
+}
+
+vlx=$(conta_proto 'vless')
+vmc=$(conta_proto 'vmess')
+trx=$(conta_proto 'trojan')
+ssx=$(conta_proto 'shadowsocks')
+
+# SSH: contas do .ssh.db (mesma fonte que o addssh grava). O /etc/passwd
+# inclui contas de sistema e nao reflete o que o painel gerencia.
+ssh1=$(grep -c '^#ssh# ' /etc/ssh/.ssh.db 2>/dev/null)
+[ -z "$ssh1" ] && ssh1=0
+
+# --- Status dos servicos -----------------------------------------------------
+ss=$(s_any ssh sshd)
+db=$(s_on dropbear)
+st=$(s_on stunnel4)
+sq=$(s_on squid)
+ng=$(s_on nginx)
+xr=$(s_on xray)
+ov=$(s_any openvpn-server@vpn openvpn-server@server-tcp openvpn-server@server-udp)
+api=$(pm2 jlist 2>/dev/null | grep -q '"name":"api-ssl".*"status":"online"' && echo "${green}ON${RESET}" || echo "${RED}OFF${RESET}")
+
+# --- Render ------------------------------------------------------------------
+clear
+echo -e "\E[44;1;39m BLAYLOOK VPN \E[0m ${DIM}${domain}${RESET}"
+top
+title " BLAYLOOK Multiport VPN Server"
+bot
+
+top
+row "${RED}●${RESET} ${CYAN}SO         ${YELL}= ${W}${MODEL}${RESET}"
+row "${RED}●${RESET} ${CYAN}CPU        ${YELL}= ${W}${CORE} vCPU  ${DIM}|${RESET} ${CYAN}LOAD ${YELL}= ${W}${LOADCPU}%${RESET}"
+row "${RED}●${RESET} ${CYAN}RAM        ${YELL}= ${W}${uram}/${tram} MB (${pram}%)${RESET}"
+row "${RED}●${RESET} ${CYAN}DATA       ${YELL}= ${W}${DATEVPS}${RESET}  ${CYAN}HORA ${YELL}= ${W}${TIMEZONE}${RESET}"
+row "${RED}●${RESET} ${CYAN}UPTIME     ${YELL}= ${W}${SERONLINE}${RESET}"
+row "${RED}●${RESET} ${CYAN}IP VPS     ${YELL}= ${W}${IPVPS}${RESET}"
+row "${RED}●${RESET} ${CYAN}DOMINIO    ${YELL}= ${W}${domain}${RESET}"
+bot
+
+top
+title " CONTAS ATIVAS"
+row "${green}SSH / OVPN / UDP ${YELL}= ${W}${ssh1}${RESET}"
+row "${green}VMESS  WS+gRPC   ${YELL}= ${W}${vmc}${RESET}"
+row "${green}VLESS  WS+gRPC   ${YELL}= ${W}${vlx}${RESET}"
+row "${green}TROJAN WS+gRPC   ${YELL}= ${W}${trx}${RESET}"
+row "${green}SHADOW WS+gRPC   ${YELL}= ${W}${ssx}${RESET}"
+bot
+
+top
+title " SERVICOS"
+rowc " ${p}SSH     ${ss}   ${p}DROPBEAR ${db}   ${p}STUNNEL ${st}"
+rowc " ${p}NGINX   ${ng}   ${p}XRAY     ${xr}   ${p}SQUID   ${sq}"
+rowc " ${p}OPENVPN ${ov}   ${p}API      ${api}"
+bot
+
+top
+row "${grenbo}[01]${RESET} ${p}MENU SSH      ${grenbo}[08]${RESET} ${p}BACKUP       ${grenbo}[15]${RESET} ${p}STATUS API"
+row "${grenbo}[02]${RESET} ${p}MENU VMESS    ${grenbo}[09]${RESET} ${p}MONITOR RAM  ${grenbo}[16]${RESET} ${p}TROCAR DOMINIO"
+row "${grenbo}[03]${RESET} ${p}MENU VLESS    ${grenbo}[10]${RESET} ${p}REINICIAR    ${grenbo}[17]${RESET} ${p}CORRIGIR CERT"
+row "${grenbo}[04]${RESET} ${p}MENU TROJAN   ${grenbo}[11]${RESET} ${p}COR          ${grenbo}[18]${RESET} ${p}TROCAR BANNER"
+row "${grenbo}[05]${RESET} ${p}CONTA NOOBZ   ${grenbo}[12]${RESET} ${p}ATUALIZAR    ${grenbo}[19]${RESET} ${p}REINICIAR BANNER"
+row "${grenbo}[06]${RESET} ${p}SS - LIBEV    ${grenbo}[13]${RESET} ${p}EM EXECUCAO  ${grenbo}[20]${RESET} ${p}TESTE VELOCIDADE"
+row "${grenbo}[07]${RESET} ${p}INSTALAR UDP  ${grenbo}[14]${RESET} ${p}INFO PORTAS  ${grenbo}[21]${RESET} ${p}MENU EXTRA"
+bot
+echo -e " ${DIM}BLAYLOOK VPN - Edicao Estavel${RESET}"
+echo ""
+
+read -p "  Opcao [ 0 - 21 ] > " opt
+case $opt in
+   1|01) clear; m-sshws ;;
+   2|02) clear; m-vmess ;;
+   3|03) clear; m-vless ;;
+   4|04) clear; m-trojan ;;
+   5|05) clear; m-noob ;;
+   6|06) clear; m-ssws ;;
+   7|07) clear; udepe ;;
+   8|08) clear; menu-backup ;;
+   9|09) clear; if command -v htop >/dev/null 2>&1; then htop; elif command -v btop >/dev/null 2>&1; then btop; else top; fi ;;
+  10) clear; restart ;;
+  11) clear; change-color ;;
+  12) clear; update-menu ;;
+  13) clear; run ;;
+  14) clear; prot ;;
+  15) clear; clear; curl -s -m 5 -H "x-api-key: $(grep -s '^API_KEY=' /opt/api-ssl/.env | cut -d= -f2)" http://127.0.0.1:3001/ 2>/dev/null || echo "API nao respondeu em 127.0.0.1:3001"; echo ""; read -n 1 -s -r -p "Pressione qualquer tecla para voltar"; menu ;;
+  16) clear; addhost ;;
+  17) clear; fixcert ;;
+  18) clear; nano /etc/issue.net ;;
+  19) clear; systemctl restart dropbear; sleep 1; systemctl is-active dropbear ;;
+  20) clear; speedtest ;;
+  21) clear; m-system ;;
+   0|00) clear; exit ;;
+   x) clear; menu ;;
+   *) clear; menu ;;
+esac
