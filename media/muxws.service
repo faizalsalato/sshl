@@ -1,0 +1,17 @@
+[Unit]
+Description=Mux das portas WebSocket (SSH puro + CONNECT + WebSocket)
+Documentation=https://github.com/faizalsalato/sshl
+After=network-online.target dropbear.service nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /usr/local/bin/muxws
+Restart=always
+RestartSec=2
+LimitNOFILE=1000000
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

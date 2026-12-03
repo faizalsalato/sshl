@@ -29,10 +29,10 @@ dropbear|Dropbear|tcp|109|dropbear|dropbear|
 stunnel|Stunnel TLS|tcp|444|stunnel4|stunnel4|
 nginx_http|nginx HTTP|tcp|80|nginx|nginx|
 nginx_https|nginx HTTPS|tcp|443|nginx|nginx|
-mux143|Mux 143 (SSH+WS)|tcp|143|mux143|mux143|
-nginx_ws8080|nginx WS 8080|tcp|8080|nginx|nginx|
-nginx_ws8880|nginx WS 8880|tcp|8880|nginx|nginx|
-nginx_ws2082|nginx WS 2082|tcp|2082|nginx|nginx|
+muxws143|Mux 143 (SSH+WS)|tcp|143|muxws|muxws|
+muxws8080|Mux 8080 (SSH+WS)|tcp|8080|muxws|muxws|
+muxws8880|Mux 8880 (SSH+WS)|tcp|8880|muxws|muxws|
+muxws2082|Mux 2082 (SSH+WS)|tcp|2082|muxws|muxws|
 nginx_ws8081|nginx WS 8081|tcp|8081|nginx|nginx|
 nginx_tls8443|nginx TLS 8443|tcp|8443|nginx|nginx|
 nginx_tls2087|nginx TLS 2087|tcp|2087|nginx|nginx|

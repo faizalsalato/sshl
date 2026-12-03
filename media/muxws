@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Mux das portas WebSocket: aceita SSH puro, CONNECT e WebSocket no mesmo porto.
+
+O nginx responde 400 Bad Request quando recebe algo que nao e HTTP valido:
+  - banner SSH cru ("SSH-2.0-PuTTY...")
+  - CONNECT (o nginx open source nao faz tunel de proxy HTTP)
+  - qualquer binario
+
+Este mux escuta as portas publicas, espia os primeiros bytes com MSG_PEEK
+(sem consumir) e decide:
+
+  - "SSH-" ou nada em PEEK_TIMEOUT  -> dropbear em 127.0.0.1:109
+  - qualquer outra coisa            -> nginx no loopback daquela porta
+
+Quem usa WebSocket continua igual: o nginx recebe a requisicao original,
+faz o upgrade e repassa para o ws (10015 -> dropbear).
+
+O peek usa MSG_PEEK, entao o backend recebe os bytes originais, inclusive
+o banner SSH.
+"""
+import socket
+import sys
+import threading
+
+# porta publica -> porta do nginx no loopback
+PORTAS = {
+    143: 10016,
+    8080: 10080,
+    8880: 10880,
+    2082: 12082,
+}
+
+SSH_BACKEND = ("127.0.0.1", 109)
+PEEK_BYTES = 8
+# Cliente HTTP manda a requisicao na hora. Se nada chegou nesse tempo, e SSH:
+# o dropbear e quem fala primeiro, e o cliente esta esperando o banner dele.
+PEEK_TIMEOUT = 0.35
+
+
+def peek_head(cli):
+    """Le ate PEEK_BYTES sem consumir nada.
+
+    Devolve b'' quando o cliente nao mandou nada no prazo (tratado como SSH).
+    """
+    cli.settimeout(PEEK_TIMEOUT)
+    head = b""
+    try:
+        while len(head) < PEEK_BYTES:
+            try:
+                chunk = cli.recv(PEEK_BYTES - len(head), socket.MSG_PEEK)
+            except socket.timeout:
+                break
+            except OSError:
+                return b""
+            if not chunk:
+                return b""
+            if len(chunk) == len(head):
+                break
+            head = chunk
+    finally:
+        try:
+            cli.settimeout(None)
+        except OSError:
+            pass
+    return head
+
+
+def pipe(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except Exception:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except Exception:
+            pass
+
+
+def ler_cabecalho(cli):
+    """Le a requisicao HTTP ate a linha em branco. Devolve o texto lido."""
+    cli.settimeout(5)
+    buf = b""
+    try:
+        while b"\r\n\r\n" not in buf and len(buf) < 16384:
+            d = cli.recv(4096)
+            if not d:
+                break
+            buf += d
+    except socket.timeout:
+        pass
+    finally:
+        try:
+            cli.settimeout(None)
+        except OSError:
+            pass
+    return buf
+
+
+def handle(cli, porta_publica):
+    srv = None
+    try:
+        head = peek_head(cli)
+        # head vazio = cliente esperando o servidor falar primeiro = SSH.
+        # "SSH-" = banner SSH explicito. Qualquer outra coisa = HTTP/WebSocket.
+        if not head or head.startswith(b"SSH-"):
+            backend = SSH_BACKEND
+        elif head.upper().startswith(b"CONNECT"):
+            # CONNECT e o tunel do proxy HTTP. O nginx open source nao faz isso
+            # e devolve 400. Aqui respondemos 200 Connection established, que e
+            # o que o cliente espera, e passamos a repassar bytes crus para o
+            # dropbear. E o modo "proxy" do HTTP Injector / HTTP Custom.
+            ler_cabecalho(cli)
+            cli.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            backend = SSH_BACKEND
+        else:
+            backend = ("127.0.0.1", PORTAS[porta_publica])
+        srv = socket.create_connection(backend, timeout=10)
+        srv.settimeout(None)
+        back = threading.Thread(target=pipe, args=(srv, cli), daemon=True)
+        back.start()
+        pipe(cli, srv)
+        back.join(timeout=2)
+    except Exception:
+        pass
+    finally:
+        for s in (srv, cli):
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def listen_socket(porta):
+    """Socket dual-stack (IPv4 + IPv6) na porta indicada.
+
+    SO_REUSEPORT deixa o restart do servico nao falhar quando o socket antigo
+    ainda esta em TIME_WAIT.
+    """
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except OSError:
+            pass
+        try:
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except OSError:
+            pass
+        s.bind(("::", porta))
+        return s
+    except OSError:
+        try:
+            s.close()
+        except Exception:
+            pass
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    except OSError:
+        pass
+    s.bind(("0.0.0.0", porta))
+    return s
+
+
+def serve(porta):
+    s = listen_socket(porta)
+    s.listen(512)
+    print(
+        f"muxws: :{porta} | SSH -> {SSH_BACKEND[0]}:{SSH_BACKEND[1]}"
+        f" | HTTP/WS -> 127.0.0.1:{PORTAS[porta]}",
+        flush=True,
+    )
+    while True:
+        try:
+            cli, _ = s.accept()
+        except KeyboardInterrupt:
+            break
+        except Exception:
+            continue
+        threading.Thread(target=handle, args=(cli, porta), daemon=True).start()
+
+
+def main():
+    threads = []
+    for porta in PORTAS:
+        t = threading.Thread(target=serve, args=(porta,), daemon=True)
+        t.start()
+        threads.append(t)
+    try:
+        for t in threads:
+            t.join()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

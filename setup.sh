@@ -1297,38 +1297,57 @@ sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/issue.net"@g' /etc/default/dr
 print_success "Fail2ban instalado"
 }
 
-# Mux da porta 143: aceita SSH puro e WebSocket no mesmo porto.
-# Sem ele, quem aponta SSH direto para a 143 recebe 400 Bad Request do nginx,
-# porque um banner SSH nao e HTTP. O mux espia os primeiros bytes (MSG_PEEK,
-# sem consumir) e manda SSH para o dropbear e o resto para o nginx.
-function ins_mux143(){
-    print_install "Instalando o mux da porta 143 (SSH + WebSocket)"
+# Mux das portas WebSocket (143, 8080, 8880, 2082): aceita SSH puro,
+# CONNECT e WebSocket no mesmo porto.
+#
+# O nginx responde 400 Bad Request para tudo que nao e HTTP valido: banner SSH
+# cru, CONNECT (o nginx open source nao faz tunel de proxy) e binario. Era o
+# que quebrava o HTTP Injector no modo proxy e o PuTTY na 143.
+#
+# O mux espia os primeiros bytes com MSG_PEEK, sem consumir:
+#   SSH-... ou nada em 350ms -> dropbear 109
+#   CONNECT                  -> responde 200 e tunela para o dropbear 109
+#   resto                    -> nginx no loopback daquela porta
+function ins_muxws(){
+    print_install "Instalando o mux das portas WebSocket (SSH + CONNECT + WS)"
 
-    fetch_file "media/mux143" "/usr/local/bin/mux143"
-    chmod +x /usr/local/bin/mux143
+    fetch_file "media/muxws" "/usr/local/bin/muxws"
+    chmod +x /usr/local/bin/muxws
 
-    fetch_file "media/mux143.service" "/etc/systemd/system/mux143.service"
+    fetch_file "media/muxws.service" "/etc/systemd/system/muxws.service"
 
-    # O nginx deixa de escutar a 143 publica e passa a escutar so no loopback,
-    # na 10016. Quem recebe de fora e o mux.
+    # O nginx deixa de escutar as portas publicas e passa a escutar so no
+    # loopback, uma porta por publica. Quem recebe de fora e o mux.
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
         sed -i 's/^[[:space:]]*listen 143;$/    listen 127.0.0.1:10016;/' \
             /etc/nginx/conf.d/ws-extra.conf
         sed -i '/^[[:space:]]*listen \[::\]:143;$/d' \
             /etc/nginx/conf.d/ws-extra.conf
+        sed -i 's/^[[:space:]]*listen 8080;$/    listen 127.0.0.1:10080;/' \
+            /etc/nginx/conf.d/ws-extra.conf
+        sed -i 's/^[[:space:]]*listen 8880;$/    listen 127.0.0.1:10880;/' \
+            /etc/nginx/conf.d/ws-extra.conf
+        sed -i 's/^[[:space:]]*listen 2082;$/    listen 127.0.0.1:12082;/' \
+            /etc/nginx/conf.d/ws-extra.conf
     fi
 
-    iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
-        iptables -I INPUT 1 -p tcp --dport 143 -j ACCEPT
+    for p in 143 8080 8880 2082; do
+        iptables -C INPUT -p tcp --dport "$p" -j ACCEPT 2>/dev/null || \
+            iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
+    done
+
+    # O mux143 antigo segurava a 143. O muxws cuida das quatro portas agora.
+    systemctl stop mux143 >/dev/null 2>&1 || true
+    systemctl disable mux143 >/dev/null 2>&1 || true
 
     systemctl daemon-reload
-    systemctl enable mux143 >/dev/null 2>&1 || true
-    systemctl restart mux143 >/dev/null 2>&1 || true
+    systemctl enable muxws >/dev/null 2>&1 || true
+    systemctl restart muxws >/dev/null 2>&1 || true
 
-    if systemctl is-active --quiet mux143; then
-        print_success "mux143 ativo na porta 143"
+    if systemctl is-active --quiet muxws; then
+        print_success "muxws ativo nas portas 143, 8080, 8880 e 2082"
     else
-        print_error "mux143 nao subiu"
+        print_error "muxws nao subiu"
         return 1
     fi
     return 0
@@ -1680,7 +1699,7 @@ clear
     step "13/29 DNS do SlowDNS (Cloudflare)"         slowdns_dns
     step "14/29 Configuracao do SSHD"                ins_SSHD
     step "15/29 Dropbear"                            ins_dropbear
-    step "16/29 Mux da porta 143 (SSH + WS)"          ins_mux143
+    step "16/29 Mux das portas WS (SSH + CONNECT + WS)" ins_muxws
     step "17/29 Stunnel4"                            ins_stunnel
     step "18/29 SSLH"                                ins_sslh
     step "19/29 Squid (desativar)"                    ins_squid
@@ -1715,7 +1734,7 @@ secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
 echo -e "${green} Script instalado com sucesso"
 echo "Resumo dos servicos:"
-for svc in ssh dropbear mux143 stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
+for svc in ssh dropbear muxws stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done
