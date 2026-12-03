@@ -29,7 +29,7 @@ dropbear|Dropbear|tcp|109|dropbear|dropbear|
 stunnel|Stunnel TLS|tcp|444|stunnel4|stunnel4|
 nginx_http|nginx HTTP|tcp|80|nginx|nginx|
 nginx_https|nginx HTTPS|tcp|443|nginx|nginx|
-nginx_ws143|nginx WS 143|tcp|143|nginx|nginx|
+mux143|Mux 143 (SSH+WS)|tcp|143|mux143|mux143|
 nginx_ws8080|nginx WS 8080|tcp|8080|nginx|nginx|
 nginx_ws8880|nginx WS 8880|tcp|8880|nginx|nginx|
 nginx_ws2082|nginx WS 2082|tcp|2082|nginx|nginx|
@@ -157,10 +157,40 @@ quem_escuta() {
 
 nome_proc() {
     local linha="$1"
-    local n
+    local n pid
     n=$(printf '%s' "$linha" | grep -oE 'users:\(\("[^"]+"' | head -1 | sed 's/.*("//')
     [[ -z "$n" ]] && n=$(printf '%s' "$linha" | awk '{print $NF}')
+    # o grep acima para na aspa de fechamento; tira ela e espacos
+    n="${n%\"}"; n="${n#\"}"; n="${n// /}"
+
+    # python3/node rodando um script: mostra o nome do script, nao o runtime.
+    if [[ "$n" == python* || "$n" == node ]]; then
+        pid=$(pid_escuta "$linha")
+        if [[ -n "$pid" ]]; then
+            local cmd
+            cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+            local script
+            script=$(printf '%s' "$cmd" | awk '{for(i=2;i<=NF;i++) if($i ~ /\//){n=split($i,a,"/"); print a[n]; exit}}')
+            [[ -n "$script" ]] && n="$script"
+        fi
+    fi
     printf '%s' "$n"
+}
+
+# PID do processo que escuta a porta (o primeiro que o ss reportar).
+pid_escuta() {
+    local linha="$1"
+    printf '%s' "$linha" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2
+}
+
+# Unit systemd do processo. Serve para servicos cujo binario nao tem o nome do
+# dono: o mux143 roda como "python3 /usr/local/bin/mux143", entao o ss mostra
+# "python3" e a comparacao por nome daria conflito falso.
+unit_do_pid() {
+    local pid="$1"
+    [[ -z "$pid" ]] && return 1
+    systemctl status "$pid" --no-pager -o json 2>/dev/null \
+        | grep -oE '"Unit":"[^"]+"' | head -1 | cut -d'"' -f4
 }
 
 porta_livre() {
@@ -168,12 +198,29 @@ porta_livre() {
 }
 
 # 0 = livre ou ocupada pelo dono certo; 1 = conflito
+# $2 (opcional) = porta a conferir. Sem ele, usa a porta publica do registro.
+# Para servico com porta interna (SlowDNS 53 -> 5300, UDP Custom 443 -> 36712),
+# quem escuta a interna e o proprio servico, nao quem esta na publica.
 porta_ok() {
-    local chave="$1" proto porta dono quem
-    proto=$(proto_de "$chave"); porta=$(porta_de "$chave"); dono=$(dono_de "$chave")
+    local chave="$1" alvo="${2:-}" proto porta dono unit quem pid u nome
+    proto=$(proto_de "$chave")
+    porta="${alvo:-$(porta_de "$chave")}"
+    dono=$(dono_de "$chave"); unit=$(unit_de "$chave")
     quem=$(quem_escuta "$proto" "$porta")
     [[ -z "$quem" ]] && return 0
-    [[ "$quem" == *"$dono"* ]] && return 0
+
+    # 1) o nome do processo bate com o dono (sshd, nginx, dropbear...).
+    #    Usa nome_proc, que resolve "python3 /usr/local/bin/mux143" -> "mux143".
+    nome=$(nome_proc "$quem")
+    [[ -n "$nome" && ( "$nome" == *"$dono"* || "$dono" == *"$nome"* ) ]] && return 0
+
+    # 2) o processo pertence a unit do registro. Cobre quem roda por
+    #    interpretador (mux143 = python3 /usr/local/bin/mux143).
+    pid=$(pid_escuta "$quem")
+    u=$(unit_do_pid "$pid")
+    if [[ -n "$u" && -n "$unit" && "$u" == "$unit"* ]]; then
+        return 0
+    fi
     return 1
 }
 
@@ -198,7 +245,7 @@ ver() {
         quem=$(quem_escuta "$proto" "$alvo")
         if [[ -z "$quem" ]]; then
             estado="${D}livre${R}"
-        elif [[ "$quem" == *"$dono"* ]]; then
+        elif porta_ok "$chave" "$alvo"; then
             estado="${GRN}ok${R}"
         else
             estado="${RED}CONFLITO${R} ${D}($(nome_proc "$quem"))${R}"
@@ -220,7 +267,7 @@ conflitos() {
         alvo="${interna:-$porta}"
         quem=$(quem_escuta "$proto" "$alvo")
         [[ -z "$quem" ]] && continue
-        [[ "$quem" == *"$dono"* ]] && continue
+        porta_ok "$chave" "$alvo" && continue
         achou=1
         printf '  %sCONFLITO%s %-22s %s/%s ocupada por %s\n' \
             "$RED" "$R" "$rotulo" "$proto" "$alvo" "$(nome_proc "$quem")"

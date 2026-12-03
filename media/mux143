@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Mux da porta 143: aceita SSH puro e WebSocket no mesmo porto.
+
+O nginx responde 400 Bad Request quando recebe um banner SSH cru, porque
+aquilo nao e HTTP. Antes de a 143 virar proxy WebSocket ela era o proprio
+dropbear, entao clientes SSH diretos (PuTTY, OpenSSH, apps que apontam
+para a 143 sem WS) passaram a receber 400.
+
+Este mux espia os primeiros bytes da conexao sem consumi-los:
+  - comeca com "SSH-"     -> dropbear em 127.0.0.1:109
+  - qualquer outra coisa  -> nginx em 127.0.0.1:10016
+                             (nginx -> ws 10015 -> dropbear 109)
+
+O peek usa MSG_PEEK, entao o backend recebe os bytes originais, inclusive
+o banner SSH. Quem usa WebSocket continua funcionando igual.
+"""
+import socket
+import sys
+import threading
+
+LISTEN_PORT = 143
+SSH_BACKEND = ("127.0.0.1", 109)
+HTTP_BACKEND = ("127.0.0.1", 10016)
+PEEK_BYTES = 8
+# Cliente HTTP manda a requisicao na hora. Se nada chegou nesse tempo, e SSH:
+# o dropbear e quem fala primeiro, e o cliente esta esperando o banner dele.
+PEEK_TIMEOUT = 0.35
+
+
+def peek_head(cli):
+    """Le ate PEEK_BYTES sem consumir nada.
+
+    Devolve b'' quando o cliente nao mandou nada no prazo (tratado como SSH).
+    """
+    cli.settimeout(PEEK_TIMEOUT)
+    head = b""
+    try:
+        while len(head) < PEEK_BYTES:
+            try:
+                chunk = cli.recv(PEEK_BYTES - len(head), socket.MSG_PEEK)
+            except socket.timeout:
+                break
+            except OSError:
+                return b""
+            if not chunk:
+                return b""
+            if len(chunk) == len(head):
+                break
+            head = chunk
+    finally:
+        try:
+            cli.settimeout(None)
+        except OSError:
+            pass
+    return head
+
+
+def pipe(src, dst):
+    try:
+        while True:
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except Exception:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except Exception:
+            pass
+
+
+def handle(cli, addr):
+    srv = None
+    try:
+        head = peek_head(cli)
+        # head vazio = cliente esperando o servidor falar primeiro = SSH.
+        # "SSH-" = banner SSH explicito. Qualquer outra coisa = HTTP/WebSocket.
+        if not head or head.startswith(b"SSH-"):
+            backend = SSH_BACKEND
+        else:
+            backend = HTTP_BACKEND
+        srv = socket.create_connection(backend, timeout=10)
+        srv.settimeout(None)
+        back = threading.Thread(target=pipe, args=(srv, cli), daemon=True)
+        back.start()
+        pipe(cli, srv)
+        back.join(timeout=2)
+    except Exception:
+        pass
+    finally:
+        for s in (srv, cli):
+            try:
+                s.close()
+            except Exception:
+                pass
+
+
+def listen_socket():
+    """Socket dual-stack (IPv4 + IPv6) na 143."""
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except OSError:
+            pass
+        s.bind(("::", LISTEN_PORT))
+        return s
+    except OSError:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("0.0.0.0", LISTEN_PORT))
+        return s
+
+
+def main():
+    s = listen_socket()
+    s.listen(512)
+    print(
+        f"mux143: escutando :{LISTEN_PORT} | SSH -> {SSH_BACKEND[0]}:{SSH_BACKEND[1]}"
+        f" | HTTP/WS -> {HTTP_BACKEND[0]}:{HTTP_BACKEND[1]}",
+        flush=True,
+    )
+    while True:
+        try:
+            cli, addr = s.accept()
+        except KeyboardInterrupt:
+            break
+        except Exception:
+            continue
+        threading.Thread(target=handle, args=(cli, addr), daemon=True).start()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

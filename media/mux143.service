@@ -1,0 +1,17 @@
+[Unit]
+Description=Mux da porta 143 (SSH puro + WebSocket)
+Documentation=https://github.com/faizalsalato/sshl
+After=network-online.target dropbear.service nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /usr/local/bin/mux143
+Restart=always
+RestartSec=2
+LimitNOFILE=1000000
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1297,6 +1297,43 @@ sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/issue.net"@g' /etc/default/dr
 print_success "Fail2ban instalado"
 }
 
+# Mux da porta 143: aceita SSH puro e WebSocket no mesmo porto.
+# Sem ele, quem aponta SSH direto para a 143 recebe 400 Bad Request do nginx,
+# porque um banner SSH nao e HTTP. O mux espia os primeiros bytes (MSG_PEEK,
+# sem consumir) e manda SSH para o dropbear e o resto para o nginx.
+function ins_mux143(){
+    print_install "Instalando o mux da porta 143 (SSH + WebSocket)"
+
+    fetch_file "media/mux143" "/usr/local/bin/mux143"
+    chmod +x /usr/local/bin/mux143
+
+    fetch_file "media/mux143.service" "/etc/systemd/system/mux143.service"
+
+    # O nginx deixa de escutar a 143 publica e passa a escutar so no loopback,
+    # na 10016. Quem recebe de fora e o mux.
+    if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
+        sed -i 's/^[[:space:]]*listen 143;$/    listen 127.0.0.1:10016;/' \
+            /etc/nginx/conf.d/ws-extra.conf
+        sed -i '/^[[:space:]]*listen \[::\]:143;$/d' \
+            /etc/nginx/conf.d/ws-extra.conf
+    fi
+
+    iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
+        iptables -I INPUT 1 -p tcp --dport 143 -j ACCEPT
+
+    systemctl daemon-reload
+    systemctl enable mux143 >/dev/null 2>&1 || true
+    systemctl restart mux143 >/dev/null 2>&1 || true
+
+    if systemctl is-active --quiet mux143; then
+        print_success "mux143 ativo na porta 143"
+    else
+        print_error "mux143 nao subiu"
+        return 1
+    fi
+    return 0
+}
+
 function ins_epro(){
 clear
 print_install "Instalando ePro WebSocket Proxy"
@@ -1628,34 +1665,35 @@ clear
     echo "=============================================================="
     echo ""
 
-    step "1/28  Preparacao inicial do sistema"        first_setup
-    step "2/28  Nginx"                               nginx_install
-    step "3/28  Pacotes base"                        base_package
-    step "4/28  Speedtest Ookla"                     install_speedtest_ookla
-    step "5/28  Diretorios do Xray"                  make_folder_xray
-    step "6/28  Definir dominio"                     pasang_domain
-    step "7/28  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
-    step "8/28  Certificado SSL (Let's Encrypt)"     pasang_ssl
-    step "9/28 Core Xray"                           install_xray
-    step "10/28 Servidor SSH"                        ssh
-    step "11/28 UDP Mini"                            udp_mini
-    step "12/28 SlowDNS (dnstt)"                     ssh_slow
-    step "13/28 DNS do SlowDNS (Cloudflare)"         slowdns_dns
-    step "14/28 Configuracao do SSHD"                ins_SSHD
-    step "15/28 Dropbear"                            ins_dropbear
-    step "16/28 Stunnel4"                            ins_stunnel
-    step "17/28 SSLH"                                ins_sslh
-    step "18/28 Squid (desativar)"                    ins_squid
-    step "19/28 Vnstat"                              ins_vnstat
-    step "20/28 OpenVPN"                             ins_openvpn
-    step "21/28 OpenVPN UDP 53"                      ins_openvpn_udp53
-    step "22/28 Backup automatico"                   ins_backup
-    step "23/28 Swap"                                ins_swab
-    step "24/28 Epro (limite de IP)"                 ins_epro
-    step "25/28 Reiniciar servicos"                  ins_restart
-    step "26/28 Menu"                                menu
-    step "27/28 Profile"                             profile
-    step "28/28 Servicos no boot"                    enable_services
+    step "1/29  Preparacao inicial do sistema"        first_setup
+    step "2/29  Nginx"                               nginx_install
+    step "3/29  Pacotes base"                        base_package
+    step "4/29  Speedtest Ookla"                     install_speedtest_ookla
+    step "5/29  Diretorios do Xray"                  make_folder_xray
+    step "6/29  Definir dominio"                     pasang_domain
+    step "7/29  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
+    step "8/29  Certificado SSL (Let's Encrypt)"     pasang_ssl
+    step "9/29 Core Xray"                           install_xray
+    step "10/29 Servidor SSH"                        ssh
+    step "11/29 UDP Mini"                            udp_mini
+    step "12/29 SlowDNS (dnstt)"                     ssh_slow
+    step "13/29 DNS do SlowDNS (Cloudflare)"         slowdns_dns
+    step "14/29 Configuracao do SSHD"                ins_SSHD
+    step "15/29 Dropbear"                            ins_dropbear
+    step "16/29 Mux da porta 143 (SSH + WS)"          ins_mux143
+    step "17/29 Stunnel4"                            ins_stunnel
+    step "18/29 SSLH"                                ins_sslh
+    step "19/29 Squid (desativar)"                    ins_squid
+    step "20/29 Vnstat"                              ins_vnstat
+    step "21/29 OpenVPN"                             ins_openvpn
+    step "22/29 OpenVPN UDP 53"                      ins_openvpn_udp53
+    step "23/29 Backup automatico"                   ins_backup
+    step "24/29 Swap"                                ins_swab
+    step "25/29 Epro (limite de IP)"                 ins_epro
+    step "26/29 Reiniciar servicos"                  ins_restart
+    step "27/29 Menu"                                menu
+    step "28/29 Profile"                             profile
+    step "29/29 Servicos no boot"                    enable_services
 
     # Resumo: quantas etapas passaram e quais falharam. O setup NAO para por
     # causa de uma etapa com erro, mas quem instalou precisa saber o que ficou
@@ -1677,7 +1715,7 @@ secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
 echo -e "${green} Script instalado com sucesso"
 echo "Resumo dos servicos:"
-for svc in ssh dropbear stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
+for svc in ssh dropbear mux143 stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done
