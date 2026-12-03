@@ -3,13 +3,32 @@
 #  Auto-Installer BLAYLOOK VPN
 #  Domain : usa.checker.mobi
 #  SSH    : 22
-#  User   : root / Pass: sakr
+#  User   : root / Pass: definida em ROOT_PASS (nunca no repositorio)
 # ===============================================
 
 set -e
 
 export DOMAIN="usa.checker.mobi"
-export ROOT_PASS="sakr"
+
+# A senha root NAO fica no repositorio. Precedencia:
+#   1. ROOT_PASS vinda do ambiente (export ROOT_PASS='...' antes de rodar)
+#   2. senha aleatoria forte gerada aqui e mostrada uma unica vez no final
+gen_pass() {
+    local p=""
+    if command -v openssl >/dev/null 2>&1; then
+        p="$(openssl rand -base64 24 2>/dev/null | tr -dc 'A-Za-z0-9' | cut -c1-20)"
+    fi
+    if [ -z "$p" ]; then
+        p="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
+    fi
+    printf '%s' "$p"
+}
+
+if [ -z "${ROOT_PASS:-}" ]; then
+    ROOT_PASS="$(gen_pass)"
+    ROOT_PASS_GERADA=1
+fi
+export ROOT_PASS
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "${SCRIPT_DIR}"
@@ -21,7 +40,7 @@ echo "======================================="
 echo "  Domain   : ${DOMAIN}"
 echo "  SSH Port : 22"
 echo "  User     : root"
-echo "  Pass     : ${ROOT_PASS}"
+echo "  Pass     : ${ROOT_PASS_GERADA:+gerada automaticamente (veja o resumo final)}${ROOT_PASS_GERADA:-definida via ambiente}"
 echo "======================================="
 echo ""
 
@@ -88,7 +107,7 @@ echo "[3/3] Iniciando instalacao BLAYLOOK..."
 echo ""
 echo "As variaveis de ambiente estao configuradas:"
 echo "  DOMAIN    = ${DOMAIN}"
-echo "  ROOT_PASS = ${ROOT_PASS}"
+echo "  ROOT_PASS = ${ROOT_PASS_GERADA:+gerada automaticamente}${ROOT_PASS_GERADA:-definida via ambiente}"
 echo "  SCRIPT_DIR = ${SCRIPT_DIR}"
 echo ""
 
@@ -104,7 +123,14 @@ echo "  Dominio  : ${DOMAIN}"
 echo "  IP       : ${IP}"
 echo "  SSH      : ${IP}:22"
 echo "  User     : root"
-echo "  Pass     : ${ROOT_PASS}"
+if [ -n "${ROOT_PASS_GERADA:-}" ]; then
+    echo "  Pass     : ${ROOT_PASS}"
+    echo ""
+    echo "  ATENCAO: esta senha foi gerada agora e NAO fica salva em lugar"
+    echo "  nenhum. Anote antes de fechar esta sessao."
+else
+    echo "  Pass     : definida via ambiente (nao exibida)"
+fi
 echo "  Painel   : https://${IP}:81"
 echo "  Menu     : digite 'menu'"
 echo "======================================="

@@ -23,6 +23,12 @@ chmod +x media/ws media/ftvpn media/udp-mini 2>/dev/null || true
 
 echo ">>> Iniciando instalacao BLAYLOOK..."
 export DOMAIN='usa.checker.mobi'
-export ROOT_PASS='sakr'
+
+# A senha root NAO fica no repositorio. Se ROOT_PASS nao vier do ambiente,
+# o setup.sh gera uma senha aleatoria e a exibe uma unica vez no final.
+# Para definir a sua:  ROOT_PASS='sua_senha' bash bootstrap.sh
+if [ -z "${ROOT_PASS:-}" ]; then
+    echo ">>> ROOT_PASS nao definida: o setup.sh vai gerar uma senha aleatoria."
+fi
 
 bash "${SCRIPT_DIR}/setup.sh"

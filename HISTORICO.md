@@ -11,7 +11,7 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 
 - **Domínio:** `usa.checker.mobi`
 - **IP do VPS:** `192.241.137.170`
-- **Usuário SSH:** `root` / senha `sakr`
+- **Usuário SSH:** `root` / senha definida na instalação (não fica no repositório)
 - **SO:** Ubuntu 24.04.4 LTS (x86_64)
 
 ---

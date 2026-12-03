@@ -34,7 +34,9 @@ if [[ "${ID}" != "ubuntu" || !( "${VERSION_ID}" == "22.04" || "${VERSION_ID}" ==
 fi
 
 DOMAIN="${DOMAIN:-usa.checker.mobi}"
-ROOT_PASS="${ROOT_PASS:-sakr}"
+# A senha root NAO fica no repositorio. Sem ROOT_PASS no ambiente, o setup.sh
+# gera uma senha aleatoria e a mostra uma unica vez ao final da instalacao.
+ROOT_PASS="${ROOT_PASS:-}"
 export DOMAIN ROOT_PASS
 
 echo -e "${GREEN}[1/8] Convertendo arquivos para Unix (LF)...${NC}"

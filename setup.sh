@@ -374,10 +374,33 @@ restart_system(){
 }
 
 password_default(){
-    # Suporte a modo nao-interativo via env ROOT_PASS
+    # A senha root NUNCA vem do repositorio. Precedencia:
+    #   1. ROOT_PASS no ambiente (instalacao nao-interativa)
+    #   2. senha aleatoria forte, gerada aqui e exibida uma unica vez
+    if [[ -z "${ROOT_PASS:-}" ]]; then
+        if command -v openssl >/dev/null 2>&1; then
+            ROOT_PASS="$(openssl rand -base64 24 2>/dev/null | tr -dc 'A-Za-z0-9' | cut -c1-20)"
+        fi
+        if [[ -z "${ROOT_PASS:-}" ]]; then
+            ROOT_PASS="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-20)"
+        fi
+        ROOT_PASS_GERADA=1
+        export ROOT_PASS
+    fi
+
     if [[ -n "${ROOT_PASS:-}" ]]; then
         echo "root:${ROOT_PASS}" | chpasswd
-        echo -e "${OK} Senha root alterada para a senha fornecida via env"
+        if [[ -n "${ROOT_PASS_GERADA:-}" ]]; then
+            echo ""
+            echo "======================================================"
+            echo " SENHA ROOT GERADA (anote agora, nao fica salva):"
+            echo "   usuario: root"
+            echo "   senha  : ${ROOT_PASS}"
+            echo "======================================================"
+            echo ""
+        else
+            echo -e "${OK} Senha root alterada para a senha fornecida via env"
+        fi
     else
         # Não altera a senha de root/usuario para manter a instalacao nao-interativa e segura.
         return 0

@@ -7,8 +7,21 @@
 # ============================================================
 set -euo pipefail
 
-API_KEY="${API_KEY:-sakr}"
+# A chave da API NAO tem valor padrao no repositorio: sem API_KEY no ambiente
+# o install.sh gera uma chave aleatoria e a grava em ${API_DIR}/.env (chmod 600).
+# Uso: API_KEY="sua_chave" API_PORT=3001 bash api/install.sh
+API_KEY="${API_KEY:-}"
 API_PORT="${API_PORT:-3001}"
+
+if [ -z "${API_KEY}" ]; then
+    if command -v openssl >/dev/null 2>&1; then
+        API_KEY="$(openssl rand -hex 24 2>/dev/null)"
+    fi
+    if [ -z "${API_KEY}" ]; then
+        API_KEY="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-32)"
+    fi
+    API_KEY_GERADA=1
+fi
 API_DIR="${API_DIR:-/opt/api-ssl}"
 GIT_BASE="${GIT_BASE:-raw.githubusercontent.com/faizalsalato/ssh/main}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
