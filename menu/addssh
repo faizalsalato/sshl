@@ -122,18 +122,17 @@ Senha: $Pass
 ==========================
 IP               : $IP
 Host             : $domain
-Porta OpenSSH    : 443, 80, 22
-Porta Dropbear   : 443, 109, 143
-Port Dropbear WS : 443, 109
+Porta SSH        : 22
+Porta Dropbear   : 109
+Porta SSH WS     : 143, 80, 8080, 8880, 2082
+Porta SSH SSL WS : 443, 8443, 2087, 2096
 Porta SSH UDP    : 1-65535
-Porta SSH WS     : 80, 8080, 8880, 2082
-Porta SSH SSL WS : 443
-Porta SSL/TLS    : 400-900
-Porta OVPN WS SSL: 443
-Porta OVPN SSL   : 443
+Porta SSL/TLS    : 444
+Porta OVPN WS    : 80, 8080
+Porta OVPN SSL   : 443, 8443
 Porta OVPN TCP   : 1194
 Porta OVPN UDP   : 2200
-BadVPN UDP       : 7100, 7300, 7300
+Porta DNS        : 53
 ==========================
 Valido por: $masaaktif dias
 Criado em: $tnggl
@@ -156,17 +155,17 @@ TEXT="
 <code>==========================</code>
 <code>IP               : $IP</code>
 <code>Host             : </code> <code>$domain</code>
-<code>Porta OpenSSH    : 443, 80, 22</code>
-<code>Porta Dropbear   : 443, 109, 143</code>
-<code>Porta SSH WS     : 80, 8080, 8880, 2082 </code>
+<code>Porta SSH        : 22</code>
+<code>Porta Dropbear   : 109</code>
+<code>Porta SSH WS     : 143, 80, 8080, 8880, 2082</code>
 <code>Porta SSH UDP    : 1-65535 </code>
-<code>Porta SSH SSL WS : 443</code>
-<code>Porta SSL/TLS    : 400-900</code>
-<code>Porta OVPN WS SSL: 443</code>
-<code>Porta OVPN SSL   : 443</code>
-<code>Porta OVPN TCP   : 443, 1194</code>
+<code>Porta SSH SSL WS : 443, 8443, 2087, 2096</code>
+<code>Porta SSL/TLS    : 444</code>
+<code>Porta OVPN WS    : 80, 8080</code>
+<code>Porta OVPN SSL   : 443, 8443</code>
+<code>Porta OVPN TCP   : 1194</code>
 <code>Porta OVPN UDP   : 2200</code>
-<code>BadVPN UDP       : 7100, 7300, 7300</code>
+<code>Porta DNS        : 53</code>
 <code>==========================</code>
 <code>Payload WSS      : </code><code>GET wss://BUG.COM/ HTTP/1.1[crlf]Host: $domain[crlf]Upgrade: websocket[crlf][crlf]</code>
 <code>==========================</code>
@@ -190,19 +189,17 @@ echo -e "Host             : $domain"
 echo -e "Host SlowDNS     : ${NS}"
 echo -e "Chave publica          : ${PUB}"
 #echo -e "Localizacao      : $CITY"
-echo -e "Porta OpenSSH    : 443, 80, 22"
-echo -e "Porta DNS        : 443, 53 ,22 "
-echo -e "Porta SSH UDP    : 1-65535"
-echo -e "Porta Dropbear   : 443, 109, 143"
-echo -e "Porta SSH WS     : 80, 8080, 8880, 2082"
+echo -e "Porta SSH        : 22"
+echo -e "Porta Dropbear   : 109"
+echo -e "Porta SSH WS     : 143, 80, 8080, 8880, 2082"
 echo -e "Porta SSH SSL WS : 443, 8443, 2087, 2096"
-echo -e "Porta SSL/TLS    : 400-900"
-echo -e "Porta OVPN WS SSL: 443"
-echo -e "Porta OVPN SSL   : 443"
-echo -e "Porta OVPN TCP   : 443, 1194"
+echo -e "Porta SSH UDP    : 1-65535"
+echo -e "Porta SSL/TLS    : 444"
+echo -e "Porta OVPN WS    : 80, 8080"
+echo -e "Porta OVPN SSL   : 443, 8443"
+echo -e "Porta OVPN TCP   : 1194"
 echo -e "Porta OVPN UDP   : 2200"
-echo -e "BadVPN UDP       : 7100, 7300, 7300"
-echo -e "Formato HC       : $domain:80@$Login:$Pass "
+echo -e "Porta DNS        : 53"
 echo -e "\033[0;34m\033[0m"
 echo -e "Payload WSS      : GET wss://BUG.COM/ HTTP/1.1[crlf]Host: $domain[crlf]Upgrade: websocket[crlf][crlf]"
 echo -e "\033[0;34m\033[0m"

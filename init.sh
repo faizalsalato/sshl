@@ -111,21 +111,14 @@ WantedBy=multi-user.target
 EOF
 fi
 
-if [ -f "$SCRIPT_DIR/sslh-default" ]; then
-    apt-get install -y sslh >/dev/null 2>&1 || true
-    cp -f "$SCRIPT_DIR/sslh-default" /etc/default/sslh
-    mkdir -p /etc/systemd/system/sslh.service.d
-    cat > /etc/systemd/system/sslh.service.d/override.conf << 'EOF'
-[Service]
-DynamicUser=no
-ProtectSystem=no
-ProtectHome=no
-PrivateTmp=no
-PrivateDevices=no
-MemoryDenyWriteExecute=no
-NoNewPrivileges=no
-User=root
-EOF
+# SSLH REMOVIDO: a 443 e do nginx. O sslh tomava a 443 e repassava por
+# heuristica (--ssh=109 --tls=8443 --anyprot=80), o que impedia o nginx de
+# escutar a 443 de verdade e fazia o certificado vir do sslh, nao do vhost.
+# SSH over TLS continua no stunnel (444); SSH over WS no nginx (10015).
+if command -v sslh >/dev/null 2>&1 || systemctl list-unit-files 2>/dev/null | grep -q '^sslh'; then
+    systemctl stop sslh >/dev/null 2>&1 || true
+    systemctl disable sslh >/dev/null 2>&1 || true
+    systemctl mask sslh >/dev/null 2>&1 || true
 fi
 
 if [ -f "$SCRIPT_DIR/media/stunnel.conf" ]; then

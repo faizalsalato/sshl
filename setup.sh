@@ -1233,25 +1233,42 @@ print_install "Instalando Stunnel4 (porta 444)"
 
 function ins_sslh(){
 clear
-print_install "Instalando SSLH Multiplexer (porta 443)"
-    # SSLH toma a 443 para multiplexar SSH/HTTPS. Neste servidor a 443 e do
-    # nginx (11 vhosts de producao). Se o nginx ja escuta 443, sslh e pulado.
-    if ss -tln 2>/dev/null | grep -q ':443 '; then
-        echo -e "${YELLOW}Porta 443 ja ocupada (nginx/vhosts). SSLH NAO sera instalado.${NC}"
-        echo -e "${YELLOW}O SSH over TLS ja e servido pelo stunnel na 444.${NC}"
-        print_success "SSLH ignorado (443 preservada)"
-        return 0
+print_install "Porta 443: nginx (SSLH removido)"
+    # A 443 e do nginx, ponto. O sslh era um multiplexador que tomava a 443 e
+    # repassava por heuristica: --ssh=127.0.0.1:109 --tls=127.0.0.1:8443
+    # --anyprot=127.0.0.1:80. Isso criava tres problemas:
+    #   1. o nginx nunca escutava a 443 de verdade, so a 8443;
+    #   2. o certificado na 443 vinha do sslh, nao do vhost;
+    #   3. SSH "na 443" dependia de heuristica de protocolo, que quebra com
+    #      HTTP Injector e clientes que abrem com ClientHello incompleto.
+    # O SSH over TLS continua no stunnel (444) e o SSH over WS no nginx
+    # (10015). Nada se perde ao remover o sslh.
+    if command -v sslh >/dev/null 2>&1 || systemctl list-unit-files 2>/dev/null | grep -q '^sslh'; then
+        systemctl stop sslh >/dev/null 2>&1 || true
+        systemctl disable sslh >/dev/null 2>&1 || true
+        systemctl mask sslh >/dev/null 2>&1 || true
+        echo -e "${YELLOW}SSLH parado, desabilitado e mascarado.${NC}"
     fi
-    apt-get install "${APT_ARGS[@]}" sslh >/dev/null 2>&1
-    # Configurar SSLH
-    fetch_file "media/sslh-default" "/etc/default/sslh" >/dev/null 2>&1
-    # Override do systemd (remove restricoes)
-    mkdir -p /etc/systemd/system/sslh.service.d
-    fetch_file "media/sslh-override.conf" "/etc/systemd/system/sslh.service.d/override.conf" >/dev/null 2>&1
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl enable sslh >/dev/null 2>&1 || true
-    systemctl restart sslh >/dev/null 2>&1 || true
-    print_success "SSLH (porta 443)"
+
+    # Garante que o vhost TLS do nginx escuta a 443 (e mantem a 8443).
+    local wsx=/etc/nginx/conf.d/ws-extra.conf
+    if [ -f "$wsx" ] && ! grep -q 'listen 443 ssl' "$wsx"; then
+        sed -i 's/^\([[:space:]]*\)listen 8443 ssl;/\1listen 443 ssl;\n\1listen [::]:443 ssl;\n\1listen 8443 ssl;/' "$wsx"
+    fi
+
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || true
+        if ss -tln 2>/dev/null | grep -q ':443 '; then
+            echo -e "${GREEN}Porta 443: nginx${NC}"
+            print_success "443 no nginx"
+        else
+            print_error "nginx nao subiu na 443"
+            return 1
+        fi
+    else
+        print_error "nginx -t falhou; 443 nao foi alterada"
+        return 1
+    fi
 }
 
 function ins_squid(){
@@ -1443,7 +1460,6 @@ print_install "Ativando servicos"
     systemctl restart xray >/dev/null 2>&1 || true
     systemctl restart cron >/dev/null 2>&1 || true
     systemctl restart ws >/dev/null 2>&1 || true
-    systemctl restart sslh >/dev/null 2>&1 || true
     systemctl restart stunnel4 >/dev/null 2>&1 || true
     systemctl restart squid >/dev/null 2>&1 || true
     netfilter-persistent save >/dev/null 2>&1 || true
