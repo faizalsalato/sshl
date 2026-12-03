@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 Green="\e[92;1m"
 RED="\033[31m"
 YELLOW="\033[33m"
@@ -950,17 +950,48 @@ print_install "Instalando modulo do servidor SlowDNS"
         echo "    porta ${sd_port}/udp: NAO esta escutando"; ok=0
     fi
 
-    echo ""
-    echo "  NS para o painel DNS (registro NS + A):"
-    echo "    NS  ${ns_dom}  ->  ${ns_dom}"
-    echo "    A   ${ns_dom}  ->  ${ip_pub}"
-    echo "  PubKey do cliente: $(cat /etc/slowdns/server.pub 2>/dev/null)"
+    # ---- Redirecionamento 53 -> ${sd_port} (coexistencia com OpenVPN) ----
+    # Um registro NS e SEMPRE consultado na 53. Para o tunel funcionar de fora
+    # com o dnstt em ${sd_port}, a 53 precisa entregar as consultas DNS ao dnstt
+    # sem roubar o trafego do OpenVPN, que neste servidor tambem usa UDP 53.
+    #
+    # A separacao e pelo formato do pacote, via xt_u32. Offsets contam do inicio
+    # do cabecalho IP (20 bytes) + UDP (8 bytes) = 28.
+    #   DNS     : flags=0x0100 -> QR=0 ; QDCOUNT=1 ; ANCOUNT=0 ; NSCOUNT=0
+    #   OpenVPN : primeiro byte 0x38 (P_CONTROL_HARD_RESET_CLIENT_V2) ou 0x30,
+    #             0x48... -> QDCOUNT nunca e 1, entao a regra NAO casa e o
+    #             pacote segue para o socket do OpenVPN na 53.
     if [ "$sd_port" != "53" ]; then
-        echo ""
-        echo "  NOTA: o dnstt esta na ${sd_port}, nao na 53. Um registro NS e"
-        echo "  sempre consultado na 53, entao para publicar o tunel e preciso um"
-        echo "  proxy DNS na frente ou liberar a 53 e usar SLOWDNS_PORT=53."
+        local U32='30&0x80000000=0x00000000&&32&0xFFFF0000=0x00010000&&34=0x00000000'
+        if command -v iptables >/dev/null 2>&1; then
+            # Remove regras equivalentes antigas para nao acumular
+            while iptables -t nat -C PREROUTING -p udp --dport 53 -m u32 \
+                  --u32 "$U32" -j REDIRECT --to-ports "$sd_port" 2>/dev/null; do
+                iptables -t nat -D PREROUTING -p udp --dport 53 -m u32 \
+                  --u32 "$U32" -j REDIRECT --to-ports "$sd_port"
+            done
+            if iptables -t nat -A PREROUTING -p udp --dport 53 -m u32 \
+               --u32 "$U32" -j REDIRECT --to-ports "$sd_port" 2>/dev/null; then
+                echo "    redirect 53 -> ${sd_port}/udp: ativo (so consultas DNS)"
+            else
+                echo "    redirect 53 -> ${sd_port}/udp: FALHOU (xt_u32 indisponivel?)"
+                ok=0
+            fi
+            iptables -C INPUT -p udp --dport 53 -j ACCEPT 2>/dev/null || \
+                iptables -I INPUT 1 -p udp --dport 53 -j ACCEPT
+            netfilter-persistent save >/dev/null 2>&1 || true
+        fi
     fi
+
+    echo ""
+    echo "  Registros DNS no painel:"
+    echo "    A   ${ns_dom}  ->  ${ip_pub}   (obrigatorio)"
+    if [ "$sd_port" = "53" ]; then
+        echo "    NS  ${ns_dom}  ->  ${ns_dom}   (dnstt escutando direto na 53)"
+    else
+        echo "    NS  ${ns_dom}  ->  ${ns_dom}   (a 53 redireciona para ${sd_port})"
+    fi
+    echo "  PubKey do cliente: $(cat /etc/slowdns/server.pub 2>/dev/null)"
     echo ""
 
     if [ "$ok" -eq 1 ]; then

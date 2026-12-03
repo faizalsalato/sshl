@@ -202,15 +202,26 @@ FALHAS=0
 upsert_record "A" "$NS_HOST" "$IP" "false" || FALHAS=$((FALHAS+1))
 
 # NS record: delegacao do subdominio para ele mesmo (padrao do SlowDNS).
-# So faz sentido quando o dnstt escuta na 53. Em outra porta o registro
-# existiria sem entregar o tunel, entao avisamos em vez de fingir que resolve.
+# Um registro NS e sempre consultado na 53. O setup.sh instala uma regra de
+# NAT que entrega a 53/udp as consultas DNS ao dnstt (na porta real) sem
+# roubar o trafego do OpenVPN, entao a delegacao funciona mesmo com o dnstt
+# fora da 53. A separacao e por formato de pacote (xt_u32), nao por porta.
+# Se a regra nao estiver ativa, o NS aponta para uma 53 que nao responde ao
+# tunel - por isso conferimos antes de publicar.
+REDIR_OK=0
 if [ "$SLOWDNS_PORT" = "53" ]; then
+    REDIR_OK=1
+elif command -v iptables >/dev/null 2>&1 && \
+     iptables -t nat -S PREROUTING 2>/dev/null | grep -q "to-ports ${SLOWDNS_PORT}"; then
+    REDIR_OK=1
+fi
+
+if [ "$REDIR_OK" = "1" ]; then
     upsert_record "NS" "$NS_HOST" "$NS_HOST" "false" || FALHAS=$((FALHAS+1))
 else
-    warn "NS $NS_HOST NAO criado: o dnstt escuta na ${SLOWDNS_PORT}, nao na 53."
-    log "  Um registro NS sempre e consultado na 53. Para publicar o tunel:"
-    log "    - libere a 53 neste servidor e rode com SLOWDNS_PORT=53, ou"
-    log "    - aponte o NS para um proxy DNS que redirecione 53 -> ${SLOWDNS_PORT}"
+    warn "NS $NS_HOST NAO criado: a 53 nao entrega ao dnstt (porta ${SLOWDNS_PORT})."
+    log "  Rode o setup.sh (opcao do SlowDNS) para instalar o redirecionamento"
+    log "  53 -> ${SLOWDNS_PORT}, ou use SLOWDNS_PORT=53."
 fi
 
 echo ""
@@ -243,7 +254,6 @@ log "Porta         : ${SLOWDNS_PORT}/udp"
 log "Chave publica : $(cat /etc/slowdns/server.pub 2>/dev/null || echo '(ainda nao gerada)')"
 if [ "$SLOWDNS_PORT" != "53" ]; then
     echo ""
-    warn "O tunel esta na porta ${SLOWDNS_PORT}: para conectar de fora e preciso"
-    log "  um proxy DNS que redirecione 53 -> ${SLOWDNS_PORT}, ou mover o dnstt"
-    log "  para a 53 e rodar de novo com SLOWDNS_PORT=53."
+    log "Tunel na porta ${SLOWDNS_PORT}/udp, publicado pela 53 via redirecionamento."
+    log "  Clientes conectam em ${NS_HOST}:53 (a regra entrega ao dnstt)."
 fi
