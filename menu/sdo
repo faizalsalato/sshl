@@ -45,7 +45,17 @@ tgl2=$(date +"%d")
 bln2=$(date +"%b")
 thn2=$(date +"%Y")
 tnggl="$tgl2 $bln2, $thn2"
-useradd -e `date -d "$masaaktif days" +"%Y-%m-%d"` -s /bin/false -M $Login
+# SlowDNS e um tunel DNS para o SSH (porta 109/dropbear). O usuario precisa de
+# shell valido: com /bin/false o login e aceito e a sessao morre na hora, e o
+# cliente dnstt nao consegue abrir o tunel. O /bin/false so faz sentido em
+# protocolos que nao abrem shell (ex: ssh ws com proxy).
+if id "$Login" >/dev/null 2>&1; then
+    echo "  Usuario $Login ja existe"
+else
+    useradd -e `date -d "$masaaktif days" +"%Y-%m-%d"` -s /bin/bash -M "$Login" || {
+        echo "  ERRO ao criar usuario $Login"; exit 1
+    }
+fi
 expi="$(chage -l $Login | grep "Account expires" | awk -F": " '{print $2}')"
 echo -e "$Pass\n$Pass\n"|passwd $Login &> /dev/null
 hariini=`date -d "0 days" +"%Y-%m-%d"`

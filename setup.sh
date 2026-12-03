@@ -206,6 +206,48 @@ function print_success() {
     fi
 }
 
+# ─── Pergunta por etapa ───────────────────────────────────────────────────────
+# Cada etapa da instalacao pergunta antes de rodar. Modos (env ASK_MODE):
+#   ask  -> pergunta em cada etapa (padrao quando ha terminal)
+#   yes  -> instala tudo sem perguntar (padrao sem terminal, p/ automacao)
+#   no   -> nao instala nada, so lista as etapas (dry-run)
+# Enter vazio = sim, para nao travar quem so quer seguir o fluxo.
+ask_step() {
+    local nome="$1"
+
+    # Sem TTY nao da para perguntar: decide pelo ASK_MODE (padrao yes)
+    if [[ ! -t 0 ]]; then
+        case "${ASK_MODE:-yes}" in
+            no) echo -e "  ${YELLOW}[pulado]${FONT} $nome"; return 1 ;;
+            *)  return 0 ;;
+        esac
+    fi
+
+    case "${ASK_MODE:-ask}" in
+        yes) return 0 ;;
+        no)  echo -e "  ${YELLOW}[pulado]${FONT} $nome"; return 1 ;;
+    esac
+
+    local resp
+    echo ""
+    echo -e "${green} ------------------------------------------------------------ ${FONT}"
+    echo -e "${YELLOW}  ETAPA: $nome ${FONT}"
+    echo -e "${green} ------------------------------------------------------------ ${FONT}"
+    read -rp "  Instalar esta etapa? [S/n/q] (q = sair): " resp
+    case "${resp,,}" in
+        n|nao|no) echo -e "  ${YELLOW}[pulado]${FONT} $nome"; return 1 ;;
+        q|sair)   echo ""; echo "  Instalacao cancelada pelo usuario."; exit 0 ;;
+        *)        return 0 ;;
+    esac
+}
+
+# Executa uma etapa se o usuario confirmar. Uso: step "Nome da etapa" funcao
+step() {
+    local nome="$1"; shift
+    ask_step "$nome" || return 0
+    "$@"
+}
+
 ### Cek root
 function is_root() {
     if [[ 0 == "$UID" ]]; then
@@ -535,18 +577,16 @@ rm -rf /etc/vmess/.vmess.db
 # Preenche /etc/xray/dns e /etc/slowdns/server.pub depois que o dominio existe.
 # Sem isso o addssh quebra na criacao da conta (cat: No such file).
 function make_slowdns_placeholder() {
+    # Apenas prepara diretorios e o dominio do NS. A instalacao real do dnstt
+    # (binarios + chaves + units) e feita em ssh_slow().
+    # NAO gerar chave com ssh-keygen aqui: dnstt nao usa chave SSH e o servico
+    # subia com chave invalida, derrubando o SlowDNS silenciosamente.
     local dom
     dom=$(cat /etc/xray/domain 2>/dev/null)
     [ -z "$dom" ] && dom=$(cat /root/domain 2>/dev/null)
     mkdir -p /etc/slowdns /etc/xray
     if [ ! -s /etc/xray/dns ]; then
-        echo "$dom" > /etc/xray/dns
-    fi
-    if [ ! -s /etc/slowdns/server.pub ]; then
-        if [ ! -s /etc/slowdns/server.key ]; then
-            ssh-keygen -t rsa -b 2048 -N '' -f /etc/slowdns/server.key >/dev/null 2>&1 || true
-        fi
-        cp -f /etc/slowdns/server.key.pub /etc/slowdns/server.pub 2>/dev/null || true
+        echo "dns.${dom}" > /etc/xray/dns
     fi
 }
 #Instal Xray
@@ -790,13 +830,69 @@ print_success "Limit IP Service"
 
 function ssh_slow(){
 clear
-# // Installing UDP Mini
+# // Installing SlowDNS (dnstt): servidor DNS tunelado
+# O instalador real e o slowdns/nameserver. Ele gera as chaves dnstt, instala
+# os binarios, cria /etc/systemd/system/{server,client}.service e sobe os dois.
+# A versao anterior so criava placeholder com ssh-keygen, o que NAO serve:
+# dnstt nao usa chave SSH, e o servico subia com chave invalida.
 print_install "Instalando modulo do servidor SlowDNS"
-    fetch_file "slowdns/nameserver" "/tmp/nameserver" >/dev/null 2>&1
+
+    if ! fetch_file "slowdns/nameserver" "/tmp/nameserver" >/dev/null 2>&1; then
+        print_error "Nao foi possivel obter slowdns/nameserver"
+        return 1
+    fi
     chmod +x /tmp/nameserver
+
+    # O nameserver precisa achar os binarios e os units: aponta para o repo local
     export SCRIPT_DIR
-    bash /tmp/nameserver | tee /root/install.log
- print_success "SlowDNS"
+    bash /tmp/nameserver 2>&1 | tee -a /root/install.log
+
+    # Validacao real: sem isso o setup "passa" com o servico quebrado
+    local ns_dom ip_pub ok=1
+    ns_dom=$(cat /etc/xray/dns 2>/dev/null)
+    ip_pub=$(curl -s --max-time 5 ipv4.icanhazip.com 2>/dev/null || hostname -I | awk '{print $1}')
+
+    echo ""
+    echo "  Verificando SlowDNS..."
+    if [ -x /etc/slowdns/dnstt-server ] && [ -x /etc/slowdns/dnstt-client ]; then
+        echo "    binarios: OK"
+    else
+        echo "    binarios: FALTANDO"; ok=0
+    fi
+    # dnstt -gen-key grava uma chave base64 de 64 chars; ssh-keygen gravaria um PEM
+    if [ -s /etc/slowdns/server.key ] && ! grep -q 'PRIVATE KEY' /etc/slowdns/server.key 2>/dev/null; then
+        echo "    chave dnstt: OK ($(head -c 16 /etc/slowdns/server.pub 2>/dev/null)...)"
+    else
+        echo "    chave dnstt: INVALIDA (parece chave SSH, nao dnstt)"; ok=0
+    fi
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable server.service client.service >/dev/null 2>&1 || true
+    systemctl restart server.service client.service >/dev/null 2>&1 || true
+    sleep 2
+    if systemctl is-active --quiet server.service; then
+        echo "    server.service: ativo (5300/udp)"
+    else
+        echo "    server.service: FALHOU"; ok=0
+    fi
+    if systemctl is-active --quiet client.service; then
+        echo "    client.service: ativo (127.0.0.1:88)"
+    else
+        echo "    client.service: FALHOU"; ok=0
+    fi
+
+    echo ""
+    echo "  NS para o painel DNS (registro NS + A):"
+    echo "    NS  dns.${ns_dom#dns.}  ->  dns.${ns_dom#dns.}"
+    echo "    A   dns.${ns_dom#dns.}  ->  ${ip_pub}"
+    echo "  PubKey do cliente: $(cat /etc/slowdns/server.pub 2>/dev/null)"
+    echo ""
+
+    if [ "$ok" -eq 1 ]; then
+        print_success "SlowDNS"
+    else
+        print_error "SlowDNS instalado com pendencias (veja acima)"
+        return 1
+    fi
 }
 
 clear
@@ -1250,36 +1346,47 @@ print_install "Ativando servicos"
 }
 
 # Fingsi Install Script
+# Cada etapa pergunta antes de rodar (ask_step/step). Modo em ASK_MODE:
+# ask (padrao com terminal), yes (tudo automatico), no (so lista).
 function instal(){
 clear
-    first_setup
-    nginx_install
-    base_package
-    install_speedtest_ookla
-    make_folder_xray
-    pasang_domain
-    make_slowdns_placeholder
-    password_default
-    pasang_ssl
-    install_xray
-    ssh
-    udp_mini
-    ssh_slow
-    ins_SSHD
-    ins_dropbear
-    ins_stunnel
-    ins_sslh
-    ins_squid
-    ins_vnstat
-    ins_openvpn
-    ins_openvpn_udp53
-    ins_backup
-    ins_swab
-    ins_epro
-    ins_restart
-    menu
-    profile
-    enable_services
+    echo ""
+    echo "=============================================================="
+    echo "  BLAYLOOK VPN - INSTALACAO POR ETAPAS"
+    echo "=============================================================="
+    echo "  Cada etapa vai perguntar antes de instalar."
+    echo "  Enter = sim | n = pular | q = sair"
+    echo "=============================================================="
+    echo ""
+
+    step "1/28  Preparacao inicial do sistema"        first_setup
+    step "2/28  Nginx"                               nginx_install
+    step "3/28  Pacotes base"                        base_package
+    step "4/28  Speedtest Ookla"                     install_speedtest_ookla
+    step "5/28  Diretorios do Xray"                  make_folder_xray
+    step "6/28  Definir dominio"                     pasang_domain
+    step "7/28  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
+    step "8/28  Senha do root"                       password_default
+    step "9/28  Certificado SSL (Let's Encrypt)"     pasang_ssl
+    step "10/28 Core Xray"                           install_xray
+    step "11/28 Servidor SSH"                        ssh
+    step "12/28 UDP Mini"                            udp_mini
+    step "13/28 SlowDNS (dnstt)"                     ssh_slow
+    step "14/28 Configuracao do SSHD"                ins_SSHD
+    step "15/28 Dropbear"                            ins_dropbear
+    step "16/28 Stunnel4"                            ins_stunnel
+    step "17/28 SSLH"                                ins_sslh
+    step "18/28 Squid"                               ins_squid
+    step "19/28 Vnstat"                              ins_vnstat
+    step "20/28 OpenVPN"                             ins_openvpn
+    step "21/28 OpenVPN UDP 53"                      ins_openvpn_udp53
+    step "22/28 Backup automatico"                   ins_backup
+    step "23/28 Swap"                                ins_swab
+    step "24/28 Epro (limite de IP)"                 ins_epro
+    step "25/28 Reiniciar servicos"                  ins_restart
+    step "26/28 Menu"                                menu
+    step "27/28 Profile"                             profile
+    step "28/28 Servicos no boot"                    enable_services
     restart_system
 }
 instal

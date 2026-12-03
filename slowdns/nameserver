@@ -16,7 +16,12 @@ if [[ -z "$DOMAIN_PATH" ]]; then
     echo "Dominio ainda nao definido em /etc/xray/domain"
     exit 1
 fi
-NS_DOMAIN="dns.${DOMAIN_PATH}"
+# /etc/xray/domain pode vir como "usa.checker.mobi" ou ja como "dns.usa.checker.mobi".
+# Sem este cuidado o NS saia como "dns.dns.usa.checker.mobi".
+case "$DOMAIN_PATH" in
+    dns.*) NS_DOMAIN="$DOMAIN_PATH" ;;
+    *)     NS_DOMAIN="dns.${DOMAIN_PATH}" ;;
+esac
 echo "$NS_DOMAIN" >/etc/xray/dns
 
 # Deteksi IP public server (fallback: icanhazip -> ipinfo -> hostname -I)
@@ -40,11 +45,18 @@ install -m 644 server.pub /etc/slowdns/server.pub
 
 cp -f "${LOCAL_SLOWDNS}/client" /etc/systemd/system/client.service
 cp -f "${LOCAL_SLOWDNS}/server" /etc/systemd/system/server.service
-sed -i "s/xxxx/${NS_DOMAIN}/g" /etc/systemd/system/client.service /etc/systemd/system/server.service
-sed -i "s/174\.138\.21\.128/${SERVER_IP}/g" /etc/systemd/system/client.service
+# Os units trazem o dominio real (dns.usa.checker.mobi) e o IP antigo como
+# fallback. Substituimos pelos valores deste servidor: sem isso o dnstt sobe
+# apontando para o dominio/IP de outro VPS e o tunel nao funciona.
+sed -i "s/dns\.usa\.checker\.mobi/${NS_DOMAIN}/g" /etc/systemd/system/client.service /etc/systemd/system/server.service
+sed -i "s/174\.138\.21\.128/${SERVER_IP}/g" /etc/systemd/system/client.service /etc/systemd/system/server.service
 systemctl daemon-reload
 systemctl enable --now server.service client.service || true
 
 echo "SlowDNS NS: $NS_DOMAIN"
 echo "Server IP: ${SERVER_IP}"
-echo "Tambahkan NS record ${NS_DOMAIN} di panel DNS Anda jika ingin memakai SlowDNS."
+echo "PubKey: $(cat /etc/slowdns/server.pub 2>/dev/null)"
+echo ""
+echo "Registros DNS necessarios no painel do dominio:"
+echo "  NS   ${NS_DOMAIN}   ->  ${NS_DOMAIN}"
+echo "  A    ${NS_DOMAIN}   ->  ${SERVER_IP}"
