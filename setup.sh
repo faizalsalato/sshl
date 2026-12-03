@@ -1,4 +1,4 @@
-#!/bin/bash
+﻿#!/bin/bash
 Green="\e[92;1m"
 RED="\033[31m"
 YELLOW="\033[33m"
@@ -828,6 +828,62 @@ systemctl start udp-mini-3
 print_success "Limit IP Service"
 }
 
+function slowdns_dns(){
+clear
+# Cria no Cloudflare os registros que o SlowDNS precisa (A + NS de dns.<dominio>).
+# Sem isso o tunel so funciona dentro do servidor: o cliente nao acha o NS.
+print_install "Configurando DNS do SlowDNS (Cloudflare)"
+
+    local dom token_file token
+    dom=$(cat /etc/xray/domain 2>/dev/null)
+    token_file="/etc/slowdns/.cf-token"
+
+    if ! fetch_file "slowdns/dns-cloudflare.sh" "/tmp/dns-cloudflare.sh" >/dev/null 2>&1; then
+        print_error "Nao foi possivel obter slowdns/dns-cloudflare.sh"
+        return 1
+    fi
+    chmod +x /tmp/dns-cloudflare.sh
+
+    # Token: ambiente -> arquivo ja salvo -> pergunta
+    token="${CLOUDFLARE_API_TOKEN:-}"
+    if [ -z "$token" ] && [ -s "$token_file" ]; then
+        echo "  Token do Cloudflare ja configurado em $token_file"
+    elif [ -z "$token" ]; then
+        if [[ -t 0 ]]; then
+            echo ""
+            echo "  O SlowDNS precisa de um registro NS em dns.${dom}."
+            echo "  Informe um token do Cloudflare com permissao Zone.DNS Edit."
+            echo "  (deixe vazio para pular e criar o registro manualmente depois)"
+            read -rsp "  Token do Cloudflare: " token
+            echo ""
+        fi
+    fi
+
+    if [ -z "$token" ]; then
+        echo ""
+        echo "  [pulado] Sem token: crie manualmente no painel DNS:"
+        echo "    A   dns.${dom}  ->  $(curl -s --max-time 5 ipv4.icanhazip.com 2>/dev/null)"
+        echo "    NS  dns.${dom}  ->  dns.${dom}"
+        echo "  Depois rode: CLOUDFLARE_API_TOKEN=... bash slowdns/dns-cloudflare.sh"
+        return 0
+    fi
+
+    # Grava o token com permissao fechada para as proximas execucoes
+    mkdir -p /etc/slowdns
+    ( umask 077; printf '%s' "$token" > "$token_file" )
+    chmod 600 "$token_file"
+
+    CLOUDFLARE_API_TOKEN="$token" bash /tmp/dns-cloudflare.sh "$dom" 2>&1 | sed 's/^/  /'
+    local rc=${PIPESTATUS[0]}
+
+    if [ "$rc" -eq 0 ]; then
+        print_success "DNS do SlowDNS"
+    else
+        print_error "Falha ao configurar o DNS (codigo $rc). Token salvo em $token_file"
+        return 1
+    fi
+}
+
 function ssh_slow(){
 clear
 # // Installing SlowDNS (dnstt): servidor DNS tunelado
@@ -1359,34 +1415,35 @@ clear
     echo "=============================================================="
     echo ""
 
-    step "1/28  Preparacao inicial do sistema"        first_setup
-    step "2/28  Nginx"                               nginx_install
-    step "3/28  Pacotes base"                        base_package
-    step "4/28  Speedtest Ookla"                     install_speedtest_ookla
-    step "5/28  Diretorios do Xray"                  make_folder_xray
-    step "6/28  Definir dominio"                     pasang_domain
-    step "7/28  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
-    step "8/28  Senha do root"                       password_default
-    step "9/28  Certificado SSL (Let's Encrypt)"     pasang_ssl
-    step "10/28 Core Xray"                           install_xray
-    step "11/28 Servidor SSH"                        ssh
-    step "12/28 UDP Mini"                            udp_mini
-    step "13/28 SlowDNS (dnstt)"                     ssh_slow
-    step "14/28 Configuracao do SSHD"                ins_SSHD
-    step "15/28 Dropbear"                            ins_dropbear
-    step "16/28 Stunnel4"                            ins_stunnel
-    step "17/28 SSLH"                                ins_sslh
-    step "18/28 Squid"                               ins_squid
-    step "19/28 Vnstat"                              ins_vnstat
-    step "20/28 OpenVPN"                             ins_openvpn
-    step "21/28 OpenVPN UDP 53"                      ins_openvpn_udp53
-    step "22/28 Backup automatico"                   ins_backup
-    step "23/28 Swap"                                ins_swab
-    step "24/28 Epro (limite de IP)"                 ins_epro
-    step "25/28 Reiniciar servicos"                  ins_restart
-    step "26/28 Menu"                                menu
-    step "27/28 Profile"                             profile
-    step "28/28 Servicos no boot"                    enable_services
+    step "1/29  Preparacao inicial do sistema"        first_setup
+    step "2/29  Nginx"                               nginx_install
+    step "3/29  Pacotes base"                        base_package
+    step "4/29  Speedtest Ookla"                     install_speedtest_ookla
+    step "5/29  Diretorios do Xray"                  make_folder_xray
+    step "6/29  Definir dominio"                     pasang_domain
+    step "7/29  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
+    step "8/29  Senha do root"                       password_default
+    step "9/29  Certificado SSL (Let's Encrypt)"     pasang_ssl
+    step "10/29 Core Xray"                           install_xray
+    step "11/29 Servidor SSH"                        ssh
+    step "12/29 UDP Mini"                            udp_mini
+    step "13/29 SlowDNS (dnstt)"                     ssh_slow
+    step "14/29 DNS do SlowDNS (Cloudflare)"         slowdns_dns
+    step "15/29 Configuracao do SSHD"                ins_SSHD
+    step "16/29 Dropbear"                            ins_dropbear
+    step "17/29 Stunnel4"                            ins_stunnel
+    step "18/29 SSLH"                                ins_sslh
+    step "19/29 Squid"                               ins_squid
+    step "20/29 Vnstat"                              ins_vnstat
+    step "21/29 OpenVPN"                             ins_openvpn
+    step "22/29 OpenVPN UDP 53"                      ins_openvpn_udp53
+    step "23/29 Backup automatico"                   ins_backup
+    step "24/29 Swap"                                ins_swab
+    step "25/29 Epro (limite de IP)"                 ins_epro
+    step "26/29 Reiniciar servicos"                  ins_restart
+    step "27/29 Menu"                                menu
+    step "28/29 Profile"                             profile
+    step "29/29 Servicos no boot"                    enable_services
     restart_system
 }
 instal
