@@ -1,0 +1,783 @@
+#!/bin/bash
+# portas - verifica conflito de porta e troca a porta em TODOS os lugares
+#
+# Uso:
+#   portas                      modo interativo
+#   portas ver                  tabela de portas com status
+#   portas conflitos            so lista conflitos (sai 1 se houver)
+#   portas trocar <chave> <n>   troca a porta do servico em todos os arquivos
+#   portas parar <chave>        para o servico que ocupa a porta
+#   portas livre <n> [tcp|udp]  acha a proxima porta livre a partir de <n>
+#
+# O registro em /etc/blaylook/portas.conf e a fonte unica. nginx, xray,
+# noobzvpns, openvpn, dnstt, udp-custom, udp-mini, firewall e o cartao de
+# conta leem daqui. Trocar a porta por fora deste script faz o servidor
+# divergir do que o menu mostra, entao a troca sempre passa por aqui.
+
+set -u
+
+REGISTRO=/etc/blaylook/portas.conf
+BACKUP_DIR=/root/_portas_backup
+
+# chave|rotulo|proto|porta_publica|processo_esperado|unit|porta_interna
+# porta_interna vazia = o servico escuta direto na porta publica.
+# porta_interna preenchida = iptables REDIRECT publica -> interna, e o
+# servico fica em 127.0.0.1 (modelo do SlowDNS e do udp-custom).
+REGISTRO_PADRAO='
+sshd|SSH|tcp|22|sshd|ssh|
+dropbear|Dropbear|tcp|109|dropbear|dropbear|
+stunnel|Stunnel TLS|tcp|444|stunnel4|stunnel4|
+nginx_http|nginx HTTP|tcp|80|nginx|nginx|
+nginx_https|nginx HTTPS|tcp|443|nginx|nginx|
+nginx_ws143|nginx WS 143|tcp|143|nginx|nginx|
+nginx_ws8880|nginx WS 8880|tcp|8880|nginx|nginx|
+nginx_ws2082|nginx WS 2082|tcp|2082|nginx|nginx|
+nginx_ws8081|nginx WS 8081|tcp|8081|nginx|nginx|
+nginx_tls8443|nginx TLS 8443|tcp|8443|nginx|nginx|
+nginx_tls2087|nginx TLS 2087|tcp|2087|nginx|nginx|
+nginx_tls2096|nginx TLS 2096|tcp|2096|nginx|nginx|
+nginx_xray1010|nginx Xray 1010|tcp|1010|nginx|nginx|
+nginx_xray1012|nginx Xray 1012|tcp|1012|nginx|nginx|
+nginx_xray1013|nginx Xray 1013|tcp|1013|nginx|nginx|
+nginx_xray81|nginx Xray TLS 81|tcp|81|nginx|nginx|
+noobz_std|noobzvpns WS|tcp|8080|noobzvpns|noobzvpns|
+noobz_ssl|noobzvpns TLS|tcp|7443|noobzvpns|noobzvpns|
+ovpn_tcp|OpenVPN TCP|tcp|1194|openvpn|openvpn-server@server-tcp|
+ovpn_udp|OpenVPN UDP|udp|2200|openvpn|openvpn-server@server-udp|
+ovpn_dns|OpenVPN DNS|udp|53|openvpn|openvpn-server@vpn|
+slowdns|SlowDNS|udp|53|dnstt|server|5300
+udpcustom|UDP Custom|udp|443|udp-custom|udp-custom|36712
+udpmini1|UDP Mini 7100|tcp|7100|udp-mini|udp-mini-1|
+udpmini2|UDP Mini 7200|tcp|7200|udp-mini|udp-mini-2|
+udpmini3|UDP Mini 7300|tcp|7300|udp-mini|udp-mini-3|
+'
+
+# ---------- cores ----------
+if [[ -t 1 ]]; then
+    R=$'\e[0m'; B=$'\e[1m'; D=$'\e[2m'
+    RED=$'\e[31m'; GRN=$'\e[32m'; YEL=$'\e[33m'; CYA=$'\e[36m'
+else
+    R=""; B=""; D=""; RED=""; GRN=""; YEL=""; CYA=""
+fi
+
+# ---------- registro ----------
+# versao do formato do registro. Muda quando o numero de campos muda.
+REGISTRO_VERSAO=2
+
+registro_cria() {
+    mkdir -p "$(dirname "$REGISTRO")"
+
+    # registro novo
+    if [[ ! -f "$REGISTRO" ]]; then
+        { echo "# versao: $REGISTRO_VERSAO"
+          printf '%s\n' "$REGISTRO_PADRAO" | sed '/^$/d'; } > "$REGISTRO"
+        return 0
+    fi
+
+    # registro de versao antiga: migra preservando as portas ja escolhidas
+    local v
+    v=$(sed -n 's/^# versao: *//p' "$REGISTRO" | head -1)
+    [[ "$v" == "$REGISTRO_VERSAO" ]] && return 0
+
+    local antigo tmp
+    antigo=$(mktemp); tmp=$(mktemp)
+    grep -vE '^[[:space:]]*(#|$)' "$REGISTRO" > "$antigo"
+
+    # O cabecalho vai direto para o arquivo. Se ele entrar no pipe do while,
+    # vira um registro falso e a versao nunca e reconhecida (migra sempre).
+    echo "# versao: $REGISTRO_VERSAO" > "$tmp"
+    printf '%s\n' "$REGISTRO_PADRAO" | sed '/^$/d' |
+    while IFS='|' read -r k r pr d dn u in; do
+        [[ -z "$k" ]] && continue
+        # No formato v1 o campo 4 era a porta em que o servico ESCUTA, ou seja,
+        # equivale a porta interna do v2. So reaproveita como publica quando a
+        # chave nao usa redirect (in vazio); senao a publica fica a do padrao.
+        if [[ -z "$in" ]]; then
+            local atual
+            atual=$(awk -F'|' -v kk="$k" '$1==kk {print $4; exit}' "$antigo")
+            [[ -n "$atual" ]] && d="$atual"
+        fi
+        echo "$k|$r|$pr|$d|$dn|$u|$in"
+    done >> "$tmp"
+
+    mv -f "$tmp" "$REGISTRO"
+    rm -f "$antigo"
+    echo "  ${YEL}registro migrado para a versao $REGISTRO_VERSAO${R}" >&2
+}
+
+registro_le() {
+    registro_cria
+    grep -vE '^[[:space:]]*(#|$)' "$REGISTRO"
+}
+
+campo() {
+    local chave="$1" n="$2"
+    registro_le | awk -F'|' -v k="$chave" -v n="$n" '$1==k {print $n; exit}'
+}
+
+porta_de()   { campo "$1" 4; }   # porta publica
+rotulo_de()  { campo "$1" 2; }
+proto_de()   { campo "$1" 3; }
+dono_de()    { campo "$1" 5; }
+unit_de()    { campo "$1" 6; }
+interna_de() { campo "$1" 7; }   # porta interna (vazia = sem redirect)
+tem_redirect() { [[ -n "$(interna_de "$1")" ]]; }
+
+# Portas publicas que varios servicos dividem de proposito, por assinatura de
+# pacote. Na udp/53 convivem: OpenVPN (tls-crypt), SlowDNS (consulta DNS) e
+# udp-custom (o resto). A ordem das regras de NAT decide quem pega o que.
+porta_compartilhavel() { [[ "$1/$2" == "udp/53" ]]; }
+
+# registro_grava <chave> <publica> [interna]
+# Preserva o cabecalho "# versao:"; sem isso a migracao rodaria a cada escrita.
+registro_grava() {
+    local chave="$1" nova="$2" interna="${3:-}" tmp
+    tmp=$(mktemp)
+    { echo "# versao: $REGISTRO_VERSAO"
+      registro_le | awk -F'|' -v OFS='|' -v k="$chave" -v n="$nova" -v i="$interna" \
+        '$1==k {$4=n; if (NF>=7) $7=i} {print}'
+    } > "$tmp"
+    mv -f "$tmp" "$REGISTRO"
+}
+
+chave_existe() {
+    registro_le | awk -F'|' -v k="$1" '$1==k {f=1} END {exit !f}'
+}
+
+# ---------- socket ----------
+quem_escuta() {
+    local proto="$1" porta="$2"
+    if [[ "$proto" == "udp" ]]; then
+        ss -ulnpH 2>/dev/null | awk -v p=":$porta" '$4 ~ p"$" {print; exit}'
+    else
+        ss -tlnpH 2>/dev/null | awk -v p=":$porta" '$4 ~ p"$" {print; exit}'
+    fi
+}
+
+nome_proc() {
+    local linha="$1"
+    local n
+    n=$(printf '%s' "$linha" | grep -oE 'users:\(\("[^"]+"' | head -1 | sed 's/.*("//')
+    [[ -z "$n" ]] && n=$(printf '%s' "$linha" | awk '{print $NF}')
+    printf '%s' "$n"
+}
+
+porta_livre() {
+    [[ -z "$(quem_escuta "$1" "$2")" ]]
+}
+
+# 0 = livre ou ocupada pelo dono certo; 1 = conflito
+porta_ok() {
+    local chave="$1" proto porta dono quem
+    proto=$(proto_de "$chave"); porta=$(porta_de "$chave"); dono=$(dono_de "$chave")
+    quem=$(quem_escuta "$proto" "$porta")
+    [[ -z "$quem" ]] && return 0
+    [[ "$quem" == *"$dono"* ]] && return 0
+    return 1
+}
+
+porta_valida() {
+    [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 ))
+}
+
+# ---------- tabela ----------
+ver() {
+    local chave rotulo proto porta dono unit interna quem estado alvo
+    printf '%s\n' "${B}  SERVICO                  PROTO  PORTA     ESTADO${R}"
+    printf '%s\n' "  ------------------------------------------------------------"
+    while IFS='|' read -r chave rotulo proto porta dono unit interna; do
+        [[ -z "$chave" ]] && continue
+        # com redirect, quem escuta na publica e o kernel; o dono real
+        # tem que estar na interna
+        if [[ -n "$interna" ]]; then
+            alvo="$interna"
+        else
+            alvo="$porta"
+        fi
+        quem=$(quem_escuta "$proto" "$alvo")
+        if [[ -z "$quem" ]]; then
+            estado="${D}livre${R}"
+        elif [[ "$quem" == *"$dono"* ]]; then
+            estado="${GRN}ok${R}"
+        else
+            estado="${RED}CONFLITO${R} ${D}($(nome_proc "$quem"))${R}"
+        fi
+        local seta=""
+        [[ -n "$interna" && "$interna" != "$porta" ]] && seta=" ${D}-> $interna${R}"
+        printf '  %-24s %-6s %-7s %b%b\n' "$rotulo" "$proto" "$porta" "$estado" "$seta"
+    done < <(registro_le)
+    printf '%s\n' "  ------------------------------------------------------------"
+    printf '%s\n' "  ${D}-> = porta publica redirecionada para a interna (servico em localhost)${R}"
+}
+
+conflitos() {
+    local chave rotulo proto porta dono unit interna quem achou=0 alvo
+
+    # 1) servico que nao esta escutando onde deveria, ou porta tomada por outro
+    while IFS='|' read -r chave rotulo proto porta dono unit interna; do
+        [[ -z "$chave" ]] && continue
+        alvo="${interna:-$porta}"
+        quem=$(quem_escuta "$proto" "$alvo")
+        [[ -z "$quem" ]] && continue
+        [[ "$quem" == *"$dono"* ]] && continue
+        achou=1
+        printf '  %sCONFLITO%s %-22s %s/%s ocupada por %s\n' \
+            "$RED" "$R" "$rotulo" "$proto" "$alvo" "$(nome_proc "$quem")"
+    done < <(registro_le)
+
+    # 2) duas chaves na MESMA porta publica: a primeira regra vence e a
+    #    segunda nunca recebe nada. Isso nao aparece no 'ss' porque o
+    #    redirect e feito pelo kernel.
+    local dup
+    dup=$(registro_le | awk -F'|' '{print $3"/"$4}' | sort | uniq -d)
+    if [[ -n "$dup" ]]; then
+        while read -r par; do
+            [[ -z "$par" ]] && continue
+            local pr="${par%%/*}" pt="${par##*/}"
+            if porta_compartilhavel "$pr" "$pt"; then
+                printf '  %scompartilhada%s %s: %s (dividida por assinatura de pacote)\n' \
+                    "$CYA" "$R" "$par" \
+                    "$(registro_le | awk -F'|' -v pr="$pr" -v pt="$pt" \
+                       '$3==pr && $4==pt {printf "%s, ", $2}' | sed 's/, $//')"
+            else
+                achou=1
+                printf '  %sCONFLITO%s porta publica %s repetida: %s vence, os outros nao recebem\n' \
+                    "$RED" "$R" "$par" \
+                    "$(registro_le | awk -F'|' -v pr="$pr" -v pt="$pt" \
+                       '$3==pr && $4==pt {print $2; exit}')"
+            fi
+        done <<< "$dup"
+    fi
+
+    return $achou
+}
+
+# proxima porta livre a partir de n
+livre() {
+    local n="$1" proto="${2:-tcp}" i
+    for (( i = n; i <= 65535; i++ )); do
+        if porta_livre "$proto" "$i"; then echo "$i"; return 0; fi
+    done
+    return 1
+}
+
+# ---------- aplicadores ----------
+# Cada servico sabe onde a propria porta mora. Aplicar = escrever no arquivo
+# de config e recarregar. Nada de sed espalhado pelo setup.
+
+backup_arquivo() {
+    local f="$1"
+    [[ -f "$f" ]] || return 0
+    mkdir -p "$BACKUP_DIR"
+    cp -f "$f" "$BACKUP_DIR/$(basename "$f").$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+}
+
+# troca "listen <velha>" por "listen <nova>" preservando o resto da linha
+sed_listen() {
+    local f="$1" velha="$2" nova="$3"
+    [[ -f "$f" ]] || return 0
+    sed -i "s/\(^[[:space:]]*listen[[:space:]]\+\)${velha}\b/\1${nova}/g" "$f"
+}
+
+aplica_sshd() {
+    local nova="$1" velha="$2"
+    backup_arquivo /etc/ssh/sshd_config
+    # troca so a linha Port principal; as extras (2222/2223) ficam
+    sed -i "0,/^[[:space:]]*Port[[:space:]]\+${velha}\$/s//Port ${nova}/" /etc/ssh/sshd_config
+    sshd -t 2>/dev/null || return 1
+    systemctl restart ssh >/dev/null 2>&1 || return 1
+}
+
+aplica_dropbear() {
+    local nova="$1"
+    backup_arquivo /etc/default/dropbear
+    if grep -q '^DROPBEAR_PORT=' /etc/default/dropbear; then
+        sed -i "s/^DROPBEAR_PORT=.*/DROPBEAR_PORT=${nova}/" /etc/default/dropbear
+    else
+        echo "DROPBEAR_PORT=${nova}" >> /etc/default/dropbear
+    fi
+    systemctl restart dropbear >/dev/null 2>&1 || return 1
+}
+
+aplica_stunnel() {
+    local nova="$1" velha="$2"
+    backup_arquivo /etc/stunnel/stunnel.conf
+    sed -i "s/^\([[:space:]]*accept[[:space:]]*=[[:space:]]*0\.0\.0\.0:\)${velha}\$/\1${nova}/" /etc/stunnel/stunnel.conf
+    systemctl restart stunnel4 >/dev/null 2>&1 || return 1
+}
+
+# nginx: a porta pode estar em varios blocos. Troca so no arquivo indicado.
+aplica_nginx() {
+    local nova="$1" velha="$2" alvo="$3"
+    local f
+    case "$alvo" in
+        nginx_http)     f=/etc/nginx/sites-available/default ;;
+        nginx_xray81)   f=/etc/nginx/conf.d/xray.conf ;;
+        nginx_xray*)    f=/etc/nginx/conf.d/xray.conf ;;
+        *)              f=/etc/nginx/conf.d/ws-extra.conf ;;
+    esac
+    backup_arquivo "$f"
+    sed_listen "$f" "$velha" "$nova"
+    # a 443 tem a linha IPv6 junto
+    if [[ "$alvo" == "nginx_https" ]]; then
+        sed -i "s/\(^[[:space:]]*listen[[:space:]]\+\[::\]:\)${velha}\b/\1${nova}/g" "$f"
+    fi
+    nginx -t >/dev/null 2>&1 || return 1
+    systemctl reload nginx >/dev/null 2>&1 || systemctl restart nginx >/dev/null 2>&1 || return 1
+}
+
+aplica_noobzvpns() {
+    local nova="$1" velha="$2" alvo="$3"
+    local f=/etc/noobzvpns/config.json
+    backup_arquivo "$f"
+    local chave=tcp_std
+    [[ "$alvo" == "noobz_ssl" ]] && chave=tcp_ssl
+    python3 - "$f" "$chave" "$velha" "$nova" <<'PYEOF'
+import json, sys
+f, chave, velha, nova = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+d = json.load(open(f))
+lst = d.get(chave, [])
+d[chave] = [nova if int(p) == velha else int(p) for p in lst] or [nova]
+json.dump(d, open(f, "w"), indent=8)
+PYEOF
+    systemctl restart noobzvpns >/dev/null 2>&1 || return 1
+}
+
+aplica_openvpn() {
+    local nova="$1" velha="$2" alvo="$3"
+    local f
+    case "$alvo" in
+        ovpn_tcp) f=/etc/openvpn/server/server-tcp.conf ;;
+        ovpn_udp) f=/etc/openvpn/server/server-udp.conf ;;
+        ovpn_dns) f=/etc/openvpn/server/vpn.conf ;;
+        *) return 1 ;;
+    esac
+    backup_arquivo "$f"
+    sed -i "s/^[[:space:]]*port[[:space:]]\+${velha}\$/port ${nova}/" "$f"
+    local unit
+    unit=$(unit_de "$alvo")
+    systemctl restart "$unit" >/dev/null 2>&1 || return 1
+}
+
+aplica_slowdns() {
+    local nova="$1" velha="$2"
+    local f=/etc/systemd/system/server.service
+    backup_arquivo "$f"
+    [[ -f "$f" ]] || return 1
+    sed -i "s/-udp :${velha}\b/-udp :${nova}/" "$f"
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl restart server >/dev/null 2>&1 || return 1
+    # o cliente local aponta para o servidor
+    if [[ -f /etc/systemd/system/client.service ]]; then
+        backup_arquivo /etc/systemd/system/client.service
+        sed -i "s/-udp 127\.0\.0\.1:${velha}\b/-udp 127.0.0.1:${nova}/" /etc/systemd/system/client.service
+        systemctl daemon-reload >/dev/null 2>&1
+        systemctl restart client >/dev/null 2>&1 || true
+    fi
+}
+
+aplica_udpcustom() {
+    local nova="$1" velha="$2"
+    local f=/etc/udp/config.json
+    backup_arquivo "$f"
+    [[ -f "$f" ]] || return 1
+
+    # Servico com redirect: ele NAO escuta na porta publica. Fica em
+    # 127.0.0.1:<interna> e quem entrega o trafego e o iptables.
+    if tem_redirect udpcustom; then
+        local interna; interna=$(interna_de udpcustom)
+        python3 - "$f" "$interna" <<'PYEOF'
+import json, sys
+f, porta = sys.argv[1], sys.argv[2]
+d = json.load(open(f))
+d["listen"] = f"127.0.0.1:{porta}"
+json.dump(d, open(f, "w"), indent=2)
+PYEOF
+        systemctl restart udp-custom >/dev/null 2>&1 || return 1
+        return 0
+    fi
+
+    # Sem redirect: escuta direto na publica, em todas as interfaces.
+    sed -i "s/\"listen\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"listen\": \":${nova}\"/" "$f"
+    systemctl restart udp-custom >/dev/null 2>&1 || return 1
+}
+
+# Monta a divisao da udp/53.
+#
+# So da para dividir uma porta entre servicos cuja ASSINATURA DE PACOTE seja
+# reconhecivel. Na 53:
+#   - consulta DNS  -> reconhecivel (QR=0, opcode 0, uma pergunta)
+#   - OpenVPN       -> NAO: tls-crypt criptografa o opcode, o pacote fica
+#                      indistinguivel de ruido
+#   - udp-custom    -> NAO: binario empacotado, protocolo opaco
+#
+# Como so um servico pode ser o "resto" (destino padrao) e o OpenVPN precisa
+# ser esse resto, o udp-custom nao entra na 53 enquanto o OpenVPN estiver la.
+# Ele fica na 443, tambem por redirect.
+#
+# Regra resultante: consulta DNS -> SlowDNS; todo o resto fica na 53 (OpenVPN).
+monta_split53() {
+    local proto=udp pub=53 regra
+
+    # limpa tudo que ja existe na 53 antes de remontar
+    while iptables -t nat -S PREROUTING | grep -q -- "--dport 53 "; do
+        regra=$(iptables -t nat -S PREROUTING | grep -- "--dport 53 " | head -1)
+        regra=${regra/-A PREROUTING /}
+        eval "iptables -t nat -D PREROUTING $regra" 2>/dev/null || break
+    done
+
+    # consulta DNS -> SlowDNS. O resto nao leva regra: fica na 53, onde o
+    # OpenVPN escuta.
+    if tem_redirect slowdns && [[ "$(porta_de slowdns)" == "$pub" ]]; then
+        iptables -t nat -A PREROUTING -p "$proto" --dport "$pub" \
+            -m u32 --u32 "0x1e&0x80000000=0x0&&0x20&0xffff0000=0x10000&&0x22=0x0" \
+            -j REDIRECT --to-ports "$(interna_de slowdns)"
+    fi
+
+    netfilter-persistent save >/dev/null 2>&1 || true
+}
+
+# Avisa quando alguem poe o udp-custom na 53 com o OpenVPN la.
+avisa_conflito_53() {
+    local k="$1" pub="$2"
+    [[ "$pub" == "53" && "$k" == "udpcustom" ]] || return 0
+    if chave_existe ovpn_dns && [[ "$(porta_de ovpn_dns)" == "53" ]]; then
+        echo "  ${YEL}aviso:${R} o OpenVPN esta na udp/53 e usa tls-crypt,"
+        echo "  ${D}que criptografa o opcode: nao da para separar por assinatura.${R}"
+        echo "  ${D}Na 53 so cabe um destino padrao, e ele e do OpenVPN.${R}"
+        echo "  ${D}Use a 443 (redirect) ou tire o OpenVPN da 53 primeiro.${R}"
+    fi
+    return 0
+}
+
+aplica_udpmini() {
+    local nova="$1" velha="$2" alvo="$3"
+    local unit
+    unit=$(unit_de "$alvo")
+    local f=/etc/systemd/system/${unit}.service
+    backup_arquivo "$f"
+    [[ -f "$f" ]] || return 1
+    sed -i "s/--listen-addr 127\.0\.0\.1:${velha}\b/--listen-addr 127.0.0.1:${nova}/" "$f"
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl restart "$unit" >/dev/null 2>&1 || return 1
+}
+
+# firewall: fecha a velha, abre a nova, persiste
+aplica_firewall() {
+    local proto="$1" nova="$2" velha="$3"
+    iptables -D INPUT -p "$proto" --dport "$velha" -j ACCEPT 2>/dev/null || true
+    iptables -C INPUT -p "$proto" --dport "$nova" -j ACCEPT 2>/dev/null || \
+        iptables -I INPUT -p "$proto" --dport "$nova" -j ACCEPT 2>/dev/null || true
+    netfilter-persistent save >/dev/null 2>&1 || true
+}
+
+# redirect publica -> interna (modelo do SlowDNS / udp-custom).
+# Remove qualquer regra antiga para a chave, recria apontando para a interna.
+aplica_redirect() {
+    local proto="$1" publica="$2" interna="$3" velha="$4"
+    # limpa regras antigas da porta publica velha e da nova
+    local p
+    for p in "$velha" "$publica"; do
+        [[ -z "$p" ]] && continue
+        while iptables -t nat -D PREROUTING -p "$proto" --dport "$p" \
+              -j REDIRECT --to-ports "$interna" 2>/dev/null; do :; done
+    done
+    [[ -z "$publica" ]] && return 0
+    iptables -t nat -C PREROUTING -p "$proto" --dport "$publica" \
+        -j REDIRECT --to-ports "$interna" 2>/dev/null || \
+    iptables -t nat -A PREROUTING -p "$proto" --dport "$publica" \
+        -j REDIRECT --to-ports "$interna" 2>/dev/null || return 1
+    netfilter-persistent save >/dev/null 2>&1 || true
+}
+
+# confere se o redirect existe de fato
+redirect_ok() {
+    local proto="$1" publica="$2" interna="$3"
+    iptables -t nat -C PREROUTING -p "$proto" --dport "$publica" \
+        -j REDIRECT --to-ports "$interna" 2>/dev/null
+}
+
+# despacha para o aplicador certo
+aplica_porta() {
+    local chave="$1" nova="$2" velha="$3"
+    case "$chave" in
+        sshd)          aplica_sshd "$nova" "$velha" ;;
+        dropbear)      aplica_dropbear "$nova" ;;
+        stunnel)       aplica_stunnel "$nova" "$velha" ;;
+        nginx_*)       aplica_nginx "$nova" "$velha" "$chave" ;;
+        noobz_*)       aplica_noobzvpns "$nova" "$velha" "$chave" ;;
+        ovpn_*)        aplica_openvpn "$nova" "$velha" "$chave" ;;
+        slowdns)       aplica_slowdns "$nova" "$velha" ;;
+        udpcustom)     aplica_udpcustom "$nova" "$velha" ;;
+        udpmini*)      aplica_udpmini "$nova" "$velha" "$chave" ;;
+        *)             return 2 ;;
+    esac
+}
+
+# ---------- trocar ----------
+# trocar <chave> <porta> [--sem-perguntar]
+# Muda a PORTA PUBLICA. Se o servico usa redirect, a interna fica onde esta
+# e so o redirect muda de destino. Se nao usa, o servico e reconfigurado.
+trocar() {
+    local chave="$1" nova="$2" auto="${3:-}"
+    local velha proto dono unit interna quem resp
+
+    if ! chave_existe "$chave"; then
+        echo "  ${RED}chave desconhecida:${R} $chave"
+        echo "  use 'portas ver' para ver as chaves"
+        return 1
+    fi
+    if ! porta_valida "$nova"; then
+        echo "  ${RED}porta invalida:${R} $nova (1-65535)"
+        return 1
+    fi
+
+    velha=$(porta_de "$chave"); proto=$(proto_de "$chave")
+    dono=$(dono_de "$chave"); unit=$(unit_de "$chave"); interna=$(interna_de "$chave")
+
+    if [[ "$velha" == "$nova" ]]; then
+        echo "  ${D}$(rotulo_de "$chave") ja esta na $nova${R}"
+        return 0
+    fi
+
+    # a porta publica nova ja e de outra chave do registro?
+    local dono_novo
+    dono_novo=$(registro_le | awk -F'|' -v pr="$proto" -v p="$nova" -v k="$chave" \
+        '$3==pr && $4==p && $1!=k {print $2; exit}')
+    if [[ -n "$dono_novo" ]] && ! porta_compartilhavel "$proto" "$nova"; then
+        echo "  ${RED}$proto/$nova ja e a porta publica de:${R} $dono_novo"
+        echo "  ${D}duas chaves na mesma porta publica: so a primeira regra recebe trafego${R}"
+        return 1
+    fi
+
+    # a porta nova esta ocupada?
+    quem=$(quem_escuta "$proto" "$nova")
+    if [[ -n "$quem" ]]; then
+        local ocupante; ocupante=$(nome_proc "$quem")
+        echo ""
+        echo "  ${YEL}A porta $proto/$nova ja esta em uso por:${R} $ocupante"
+        if [[ -n "$auto" ]]; then
+            echo "  ${RED}nao tomo a porta de outro servico sem confirmacao${R}"
+            return 1
+        fi
+        echo ""
+        echo "  O que fazer?"
+        echo "    1) parar o servico que esta usando a porta"
+        echo "    2) escolher outra porta livre"
+        echo "    3) cancelar"
+        read -rp "  Escolha [1/2/3]: " resp
+        case "$resp" in
+            1)
+                local outra_unit
+                outra_unit=$(registro_le | awk -F'|' -v p="$nova" -v pr="$proto" \
+                    '$3==pr && $4==p {print $6; exit}')
+                if [[ -n "$outra_unit" ]]; then
+                    echo "  parando $outra_unit..."
+                    systemctl stop "$outra_unit" >/dev/null 2>&1 || true
+                    sleep 1
+                    if [[ -n "$(quem_escuta "$proto" "$nova")" ]]; then
+                        echo "  ${RED}ainda ocupada; abortando${R}"
+                        return 1
+                    fi
+                else
+                    echo "  ${RED}$ocupante nao e servico gerenciado; nao vou matar${R}"
+                    return 1
+                fi
+                ;;
+            2)
+                local sug; sug=$(livre "$nova" "$proto")
+                echo "  proxima livre a partir de $nova: ${CYA}$sug${R}"
+                read -rp "  Usar $sug? [S/n]: " resp
+                if [[ "${resp,,}" == "n" ]]; then
+                    read -rp "  Digite a porta: " nova
+                    porta_valida "$nova" || { echo "  invalida"; return 1; }
+                    porta_livre "$proto" "$nova" || { echo "  ${RED}ocupada tambem${R}"; return 1; }
+                else
+                    nova="$sug"
+                fi
+                ;;
+            *) echo "  cancelado"; return 1 ;;
+        esac
+    fi
+
+    echo ""
+    if [[ -n "$interna" ]]; then
+        echo "  ${CYA}$(rotulo_de "$chave")${R}: $proto/$velha -> $proto/$nova ${D}(interno continua $interna)${R}"
+    else
+        echo "  ${CYA}$(rotulo_de "$chave")${R}: $proto/$velha -> $proto/$nova"
+    fi
+
+    # 1) reconfigura o servico (ou so o redirect)
+    if [[ -n "$interna" ]]; then
+        # servico nao se mexe: so o redirect muda de porta publica
+        if ! aplica_redirect "$proto" "$nova" "$interna" "$velha"; then
+            echo "  ${RED}falhou ao criar o redirect${R}"
+            return 1
+        fi
+        if ! redirect_ok "$proto" "$nova" "$interna"; then
+            echo "  ${RED}redirect nao confirmado${R}"
+            return 1
+        fi
+    else
+        if ! aplica_porta "$chave" "$nova" "$velha"; then
+            local rc=$?
+            if (( rc == 2 )); then
+                echo "  ${RED}sem aplicador para $chave${R}"
+            else
+                echo "  ${RED}falhou ao aplicar; nada foi gravado no registro${R}"
+            fi
+            return 1
+        fi
+    fi
+
+    # 2) firewall
+    aplica_firewall "$proto" "$nova" "$velha"
+
+    # 3) confere de verdade
+    sleep 1
+    local alvo="${interna:-$nova}"
+    if porta_livre "$proto" "$alvo"; then
+        echo "  ${YEL}aviso: $dono nao esta escutando na $alvo ainda${R}"
+    else
+        local agora; agora=$(nome_proc "$(quem_escuta "$proto" "$alvo")")
+        if [[ "$agora" != *"$dono"* ]]; then
+            echo "  ${RED}a $alvo esta com $agora, nao com $dono${R}"
+            return 1
+        fi
+    fi
+
+    registro_grava "$chave" "$nova" "$interna"
+    echo "  ${GRN}ok${R} $(rotulo_de "$chave") agora na $proto/$nova"
+    [[ -n "$interna" ]] && echo "  ${D}redirect: $proto/$nova -> 127.0.0.1:$interna${R}"
+    echo "  ${D}registro: $REGISTRO${R}"
+}
+
+# troca a porta INTERNA de um servico que usa redirect
+trocar_interna() {
+    local chave="$1" nova="$2"
+    local interna proto publica dono
+    chave_existe "$chave" || { echo "  ${RED}chave desconhecida${R}"; return 1; }
+    interna=$(interna_de "$chave")
+    [[ -z "$interna" ]] && { echo "  ${RED}$chave nao usa redirect${R}"; return 1; }
+    porta_valida "$nova" || { echo "  ${RED}porta invalida${R}"; return 1; }
+    proto=$(proto_de "$chave"); publica=$(porta_de "$chave"); dono=$(dono_de "$chave")
+
+    if ! porta_livre "$proto" "$nova"; then
+        echo "  ${RED}$proto/$nova ja esta em uso por $(nome_proc "$(quem_escuta "$proto" "$nova")")${R}"
+        return 1
+    fi
+
+    # o servico precisa passar a escutar na nova interna
+    if ! aplica_porta "$chave" "$nova" "$interna"; then
+        echo "  ${RED}falhou ao reconfigurar o servico${R}"
+        return 1
+    fi
+    aplica_redirect "$proto" "$publica" "$nova" "$publica"
+    sleep 1
+    if porta_livre "$proto" "$nova"; then
+        echo "  ${YEL}aviso: $dono nao subiu na $nova${R}"
+    fi
+    registro_grava "$chave" "$publica" "$nova"
+    echo "  ${GRN}ok${R} interno de $(rotulo_de "$chave"): $interna -> $nova"
+}
+# para o servico dono de uma chave
+parar() {
+    local chave="$1" unit
+    if ! chave_existe "$chave"; then
+        echo "  ${RED}chave desconhecida:${R} $chave"; return 1
+    fi
+    unit=$(unit_de "$chave")
+    echo "  parando $unit ($(rotulo_de "$chave"))..."
+    systemctl stop "$unit" >/dev/null 2>&1 || { echo "  ${RED}falhou${R}"; return 1; }
+    sleep 1
+    if porta_livre "$(proto_de "$chave")" "$(porta_de "$chave")"; then
+        echo "  ${GRN}ok${R} porta $(porta_de "$chave") liberada"
+    else
+        echo "  ${YEL}a porta continua ocupada por outro processo${R}"
+    fi
+}
+
+# ---------- interativo ----------
+menu_portas() {
+    if [[ ! -t 0 ]]; then
+        echo "portas: precisa de terminal interativo (TTY)." >&2
+        exit 1
+    fi
+    local opt chave nova
+    while true; do
+        clear
+        echo ""
+        echo "  ${B}PORTAS DO SERVIDOR${R}"
+        echo ""
+        ver
+        echo ""
+        echo "  ${CYA}1${R}) trocar a porta publica de um servico"
+        echo "  ${CYA}2${R}) trocar a porta interna (servico com redirect)"
+        echo "  ${CYA}3${R}) parar o servico de uma porta"
+        echo "  ${CYA}4${R}) verificar conflitos"
+        echo "  ${CYA}5${R}) achar porta livre"
+        echo "  ${CYA}0${R}) voltar"
+        echo ""
+        read -rp "  Opcao: " opt || exit 0
+        case "$opt" in
+            1)
+                echo ""
+                read -rp "  chave do servico (ex: noobz_std): " chave
+                chave_existe "$chave" || { echo "  ${RED}nao existe${R}"; sleep 2; continue; }
+                echo "  $(rotulo_de "$chave") esta na $(proto_de "$chave")/$(porta_de "$chave")"
+                tem_redirect "$chave" && echo "  ${D}interno: $(interna_de "$chave")${R}"
+                read -rp "  nova porta publica: " nova
+                trocar "$chave" "$nova"
+                read -rp "  Enter para continuar..." _ || true
+                ;;
+            2)
+                echo ""
+                read -rp "  chave do servico: " chave
+                chave_existe "$chave" || { echo "  ${RED}nao existe${R}"; sleep 2; continue; }
+                if ! tem_redirect "$chave"; then
+                    echo "  ${YEL}$(rotulo_de "$chave") nao usa redirect (escuta direto)${R}"
+                    sleep 2; continue
+                fi
+                echo "  $(rotulo_de "$chave"): publica $(porta_de "$chave") -> interno $(interna_de "$chave")"
+                read -rp "  nova porta interna: " nova
+                trocar_interna "$chave" "$nova"
+                read -rp "  Enter para continuar..." _ || true
+                ;;
+            3)
+                echo ""
+                read -rp "  chave do servico: " chave
+                parar "$chave"
+                read -rp "  Enter para continuar..." _ || true
+                ;;
+            4)
+                echo ""
+                if conflitos; then echo "  ${GRN}nenhum conflito${R}"; fi
+                read -rp "  Enter para continuar..." _ || true
+                ;;
+            5)
+                echo ""
+                read -rp "  a partir de qual porta: " nova
+                porta_valida "$nova" || { echo "  invalida"; sleep 2; continue; }
+                echo "  livre: ${CYA}$(livre "$nova" tcp)${R} (tcp)"
+                read -rp "  Enter para continuar..." _ || true
+                ;;
+            0|x|X) return 0 ;;
+            *) continue ;;
+        esac
+    done
+}
+
+# ---------- entrada ----------
+case "${1:-}" in
+    ver)        ver ;;
+    conflitos)  conflitos ;;
+    trocar)     shift; trocar "${1:-}" "${2:-}" "${3:-}" ;;
+    interna)    shift; trocar_interna "${1:-}" "${2:-}" ;;
+    parar)      shift; parar "${1:-}" ;;
+    livre)      shift; livre "${1:-1024}" "${2:-tcp}" ;;
+    "")         menu_portas ;;
+    -h|--help|help)
+        sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)          echo "uso: portas [ver|conflitos|trocar <chave> <porta>|interna <chave> <porta>|parar <chave>|livre <n>]" ;;
+esac
