@@ -878,6 +878,17 @@ else
     cp -f cert.pem /etc/noobzvpns/
     cp -f key.pem /etc/noobzvpns/
     cp -f config.json /etc/noobzvpns/
+    # A 8080 e o proxy WebSocket do SSH (nginx -> ws 10015 -> dropbear), a mesma
+    # coisa que a 143. O noobzvpns sai para a 8082 para nao disputar a porta.
+    if [ -f /etc/noobzvpns/config.json ]; then
+        python3 - <<'PYEOF' 2>/dev/null || sed -i 's/"tcp_std": \[[^]]*\]/"tcp_std": [8082]/' /etc/noobzvpns/config.json
+import json
+p = "/etc/noobzvpns/config.json"
+d = json.load(open(p))
+d["tcp_std"] = [8082]
+json.dump(d, open(p, "w"), indent=8)
+PYEOF
+    fi
     cp -f noobzvpns.service /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable --now noobzvpns >/dev/null 2>&1 || true
@@ -1389,13 +1400,13 @@ print_install "Porta 443: nginx (SSLH removido)"
     return 0
 }
 
-# O Squid saiu de proposito. O proxy do painel e o noobzvpns na 8080; manter
+# O Squid saiu de proposito. O proxy WS do SSH e o nginx na 8080; manter
 # um proxy HTTP aberto na 3128 so servia para transformar o servidor em relay
 # publico. Esta funcao agora garante que ele NAO volte (inclusive em maquina
 # que ja tinha squid instalado de uma versao anterior).
 function ins_squid(){
 clear
-print_install "Removendo Squid Proxy (proxy fica so na 8080)"
+print_install "Removendo Squid Proxy (proxy WS fica na 8080)"
     systemctl stop squid >/dev/null 2>&1 || true
     systemctl disable squid >/dev/null 2>&1 || true
     systemctl mask squid >/dev/null 2>&1 || true
@@ -1408,7 +1419,7 @@ print_install "Removendo Squid Proxy (proxy fica so na 8080)"
         print_error "3128 ainda escutando"
         return 1
     fi
-    print_success "Squid desativado; proxy apenas na 8080"
+    print_success "Squid desativado; proxy WS na 8080"
 }
 
 function ins_restart(){

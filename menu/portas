@@ -30,6 +30,7 @@ stunnel|Stunnel TLS|tcp|444|stunnel4|stunnel4|
 nginx_http|nginx HTTP|tcp|80|nginx|nginx|
 nginx_https|nginx HTTPS|tcp|443|nginx|nginx|
 nginx_ws143|nginx WS 143|tcp|143|nginx|nginx|
+nginx_ws8080|nginx WS 8080|tcp|8080|nginx|nginx|
 nginx_ws8880|nginx WS 8880|tcp|8880|nginx|nginx|
 nginx_ws2082|nginx WS 2082|tcp|2082|nginx|nginx|
 nginx_ws8081|nginx WS 8081|tcp|8081|nginx|nginx|
@@ -40,7 +41,7 @@ nginx_xray1010|nginx Xray 1010|tcp|1010|nginx|nginx|
 nginx_xray1012|nginx Xray 1012|tcp|1012|nginx|nginx|
 nginx_xray1013|nginx Xray 1013|tcp|1013|nginx|nginx|
 nginx_xray81|nginx Xray TLS 81|tcp|81|nginx|nginx|
-noobz_std|noobzvpns WS|tcp|8080|noobzvpns|noobzvpns|
+noobz_std|noobzvpns WS|tcp|8082|noobzvpns|noobzvpns|
 noobz_ssl|noobzvpns TLS|tcp|7443|noobzvpns|noobzvpns|
 ovpn_tcp|OpenVPN TCP|tcp|1194|openvpn|openvpn-server@server-tcp|
 ovpn_udp|OpenVPN UDP|udp|2200|openvpn|openvpn-server@server-udp|
