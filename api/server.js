@@ -112,19 +112,24 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
     if (!ok(login)) return res.status(400).json({ erro: 'login invalido' });
 
     // Delete strategy depends on protocol
+    // IMPORTANTE: apagar so a linha do marcador deixa o objeto do cliente
+    // orfao no JSON (},{"id":...}) e o xray passa a rejeitar a config.
+    // O padrao correto e apagar do marcador ate a linha que fecha o objeto,
+    // igual fazem o delws/delvless/deltr/delss do menu.
+    const delRange = (marker) => ['sed','-i','/'+marker+' '+login+'/,/^},{/d','/etc/xray/config.json'];
     const cmds = {
       ssh:   [['userdel','-rf',login]],
-      vmess: [['sed','-i','/### '+login+'/d','/etc/xray/config.json'],['systemctl','restart','xray']],
-      vless: [['sed','-i','/#### '+login+'/d','/etc/xray/config.json'],['systemctl','restart','xray']],
-      trojan:[['sed','-i','/### '+login+'/d','/etc/xray/config.json'],['systemctl','restart','xray']],
+      vmess: [delRange('###'),['systemctl','restart','xray']],
+      vless: [delRange('#&'),['systemctl','restart','xray']],
+      trojan:[delRange('#!'),['systemctl','restart','xray']],
       trgo:  [['sed','-i','/'+login+'/d','/etc/trojan-go/config.json'],['systemctl','restart','trojan-go']],
-      ss:    [['sed','-i','/### '+login+'/d','/etc/xray/config.json'],['systemctl','restart','xray']],
+      ss:    [delRange('#!#'),['systemctl','restart','xray']],
       ssr:   [['sed','-i','/'+login+'/d','/etc/shadowsocksr/config.json'],['systemctl','restart','shadowsocksr']],
       wg:    [['sed','-i','/^# '+login+'/,/AllowedIPs/d','/etc/wireguard/wg0.conf'],['systemctl','restart','wg-quick@wg0']],
       l2tp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets'],['sed','-i','/^'+login+' :/d','/etc/ipsec.secrets']],
       pptp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets']],
       sstp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets']],
-      grpc:  [['sed','-i','/### '+login+'/d','/etc/xray/config.json'],['systemctl','restart','xray']],
+      grpc:  [delRange('###'),['systemctl','restart','xray']],
     };
     const queue = cmds[name] || [['echo','ok']];
     function execQueue(i) {

@@ -1,5 +1,11 @@
 #!/bin/bash
-# sakaru2 v2.1 - Vmess + salvar config no public_html
+# sakaru2 v2.2 - Vmess (WS + gRPC) + salvar config no public_html
+#
+# MUDANCA IMPORTANTE (v2.2): a versao anterior usava python json.load() no
+# /etc/xray/config.json. Aquele arquivo NAO e JSON puro: ele carrega as linhas
+# de marcador "#vmess", "### user exp" que os scripts do menu usam com sed para
+# inserir e remover clientes. json.load() quebra com "Expecting ',' delimiter"
+# e o cliente nunca era criado. Agora usamos o mesmo padrao sed do addws.
 export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
 set -euo pipefail
 
@@ -8,24 +14,41 @@ login="${1:-}"; dias="${2:-}"
 [[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
 [[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
 
-IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || echo "82.165.182.12")
-DOMAIN=$(cat /etc/xray/domain 2>/dev/null || echo "de.checker.mobi")
+CFG=/etc/xray/config.json
+IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || cat /etc/xray/ipvps 2>/dev/null || echo "127.0.0.1")
+DOMAIN=$(cat /etc/xray/domain 2>/dev/null || hostname -f)
 UUID=$(cat /proc/sys/kernel/random/uuid)
 EXP=$(date -d "$dias days" +"%Y-%m-%d")
 CREATED=$(date -d "0 days" +"%Y-%m-%d")
 
-# Check duplicate
-if grep -qw "$login" /etc/xray/config.json 2>/dev/null; then echo "ERRO|usuario $login ja existe"; exit 3; fi
+# Duplicidade: procura o marcador do usuario, nao o texto solto
+if grep -qE "^### $login |^#& $login " "$CFG" 2>/dev/null; then
+    echo "ERRO|usuario $login ja existe"; exit 3
+fi
 
-python3 -c "
-import json
-d = json.load(open('/etc/xray/config.json'))
-for i in d.get('inbounds',[]):
-    if i.get('protocol')=='vmess' and 'clients' in i.get('settings',{}):
-        i['settings']['clients'].append({'id':'$UUID','alterId':0,'email':'$login'})
-json.dump(d, open('/etc/xray/config.json','w'), indent=2)
-" 2>/dev/null
-systemctl restart xray 2>/dev/null || true
+# Backup antes de mexer
+cp -f "$CFG" "$CFG.bak" 2>/dev/null || true
+
+# Insere o cliente logo apos os marcadores #vmess e #vmessgrpc, usando
+# EXATAMENTE o mesmo padrao sed do addws (que ja funciona em producao).
+# O bloco de cada cliente e: linha de marcador "### user exp" seguida de
+# "},{...client...}". O xray ignora as linhas de comentario.
+sed -i '/#vmess$/a\### '"$login $EXP"'\
+},{"id": "'""$UUID""'","alterId": '"0"',"email": "'""$login""'"' "$CFG"
+sed -i '/#vmessgrpc$/a\### '"$login $EXP"'\
+},{"id": "'""$UUID""'","alterId": '"0"',"email": "'""$login""'"' "$CFG"
+
+# Valida antes de recarregar. Se o xray rejeitar, restaura o backup.
+if ! /usr/local/bin/xray -test -config "$CFG" >/dev/null 2>&1; then
+    cp -f "$CFG.bak" "$CFG" 2>/dev/null || true
+    echo "ERRO|config invalido apos insercao, revertido"; exit 4
+fi
+
+systemctl restart xray >/dev/null 2>&1 || true
+
+# Banco de dados do menu (usado pelos contadores e pelo delss)
+mkdir -p /etc/vmess
+echo "### $login $EXP" >> /etc/vmess/.vmess.db
 
 tls_port=8443
 nontls_port=80
@@ -56,7 +79,7 @@ Expira      : ${EXP}
 Link TLS    : ${link_tls}
 Link NoTLS  : ${link_notls}
 ====================================================================
-Config URL  : https://${IP}:8445/vmess-${login}.txt
+Config URL  : https://${DOMAIN}/vmess-${login}.txt
 ====================================================================
 END
 chown www-data:www-data /home/vps/public_html/vmess-$login.txt 2>/dev/null || true

@@ -107,16 +107,22 @@ LOADCPU=$(command top -bn1 2>/dev/null | awk '/Cpu/ {printf "%.1f", 100 - $8}')
 [ -z "$LOADCPU" ] && LOADCPU='-'
 
 # --- Contas por protocolo ----------------------------------------------------
-# O config.json NAO usa marcadores de comentario (#&, ###, #!, #!#). Os clientes
-# ficam em inbounds[].settings.clients[].email, e cada usuario aparece 2x
-# (inbound WS + inbound gRPC). Contar email unico por protocolo e o correto.
+# O config.json NAO e JSON puro: ele carrega as linhas de marcador (#vmess,
+# ### user exp, #!) que os scripts do menu usam com sed para inserir e remover
+# clientes. jq e json.load() quebram nesse arquivo e o contador volta 0.
+# Solucao: limpar os marcadores numa copia temporaria e contar ali.
+# Cada usuario aparece 2x (inbound WS + inbound gRPC), por isso unique.
 conta_proto() {
   local proto="$1"
   command -v jq >/dev/null 2>&1 || { echo 0; return; }
+  local tmp
+  tmp=$(mktemp)
+  sed -E '/^[[:space:]]*#/d' /etc/xray/config.json > "$tmp" 2>/dev/null
   jq -r --arg p "$proto" '
     [ .inbounds[]? | select(.protocol == $p) | .settings.clients[]?.email ]
     | map(select(. != null and . != "")) | unique | length
-  ' /etc/xray/config.json 2>/dev/null || echo 0
+  ' "$tmp" 2>/dev/null || echo 0
+  rm -f "$tmp"
 }
 
 vlx=$(conta_proto 'vless')

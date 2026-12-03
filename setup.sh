@@ -285,11 +285,9 @@ function base_package() {
     apt-get update -y
     apt-get upgrade "${APT_ARGS[@]}"
     apt-get dist-upgrade "${APT_ARGS[@]}"
-    systemctl enable chronyd >/dev/null 2>&1 || true
-    systemctl restart chronyd >/dev/null 2>&1 || true
     systemctl enable chrony >/dev/null 2>&1 || true
     systemctl restart chrony >/dev/null 2>&1 || true
-    chronyc sourcestats -v
+    chronyc sourcestats -v 2>/dev/null || true
     chronyc tracking -v
     apt-get install "${APT_ARGS[@]}" ntpdate
     ntpdate pool.ntp.org
@@ -314,15 +312,25 @@ function install_speedtest_ookla() {
     apt-get remove --purge "${APT_ARGS[@]}" speedtest-cli >/dev/null 2>&1 || true
     apt-get install "${APT_ARGS[@]}" curl ca-certificates gnupg apt-transport-https >/dev/null 2>&1 || true
     if ! /usr/bin/speedtest --version 2>&1 | grep -qi "Ookla"; then
+        # O repo da Ookla nao publica Release para todas as distros (noble quebra).
+        # Se o script falhar ou o apt ficar quebrado, removemos o repo na hora:
+        # um repo sem Release faz TODO apt-get install falhar depois.
         curl -fsSL https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh -o /tmp/ookla-speedtest-install.sh >/dev/null 2>&1 && \
         bash /tmp/ookla-speedtest-install.sh >/dev/null 2>&1 || true
-        apt-get update -y >/dev/null 2>&1 || true
-        apt-get install "${APT_ARGS[@]}" speedtest >/dev/null 2>&1 || true
+        if ! apt-get update -y >/dev/null 2>&1; then
+            rm -f /etc/apt/sources.list.d/ookla_speedtest-cli.list \
+                  /etc/apt/sources.list.d/ookla_speedtest-cli.list.save
+            rm -f /etc/apt/keyrings/ookla_speedtest-cli-archive-keyring.gpg
+            apt-get update -y >/dev/null 2>&1 || true
+            echo -e "${YELLOW} Repo da Ookla removido (sem Release para esta distro).${NC}"
+        else
+            apt-get install "${APT_ARGS[@]}" speedtest >/dev/null 2>&1 || true
+        fi
     fi
     if /usr/bin/speedtest --version 2>&1 | grep -qi "Ookla"; then
         print_success "Speedtest by Ookla"
     else
-        echo -e "${YELLOW} Speedtest by Ookla ainda nao instalado. O menu speedtest tentara reinstalar ao ser selecionado.${NC}"
+        echo -e "${YELLOW} Speedtest by Ookla nao instalado. O apt segue funcionando normalmente.${NC}"
         sleep 2
     fi
 }
@@ -527,8 +535,17 @@ clear
     
     # / / Ambil Xray Core Version Terbaru
 latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases | grep tag_name | sed -E 's/.*"v(.*)".*/\1/' | head -n 1)"
-bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install -u www-data --version 1.8.23
- 
+    # O instalador oficial NAO aceita mais -u/--user nem fixar --version arbitraria:
+    # ele cria o usuario "xray" e instala a ultima release. Passar -u quebra tudo
+    # com "@: unknown option -- -" e o binario nunca e instalado.
+    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+
+    # O instalador grava um drop-in que forca o config dele (/usr/local/etc/xray/config.json,
+    # com zero inbounds) e ignora o nosso /etc/xray/config.json. Removemos para valer a nossa unit.
+    rm -f /etc/systemd/system/xray.service.d/10-donot_touch_single_conf.conf
+    rmdir /etc/systemd/system/xray.service.d 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+
     # // Obter Config do Servidor
     fetch_file "media/config.json" "/etc/xray/config.json" >/dev/null 2>&1
     fetch_file "media/runn.service" "/etc/systemd/system/runn.service" >/dev/null 2>&1
@@ -765,9 +782,8 @@ clear
 print_install "Instalando SSHD"
 fetch_file "media/sshd" "/etc/ssh/sshd_config" >/dev/null 2>&1
 chmod 700 /etc/ssh/sshd_config
-/etc/init.d/ssh restart
-systemctl restart ssh
-/etc/init.d/ssh status
+systemctl restart ssh 2>/dev/null || true
+systemctl status ssh --no-pager -l 2>/dev/null | head -8 || true
 print_success "SSHD"
 }
 
@@ -790,8 +806,8 @@ iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
     iptables -I INPUT -p tcp --dport 143 -j ACCEPT
 netfilter-persistent save >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
-/etc/init.d/dropbear restart
-/etc/init.d/dropbear status
+systemctl restart dropbear 2>/dev/null || true
+systemctl status dropbear --no-pager -l 2>/dev/null | head -8 || true
 print_success "Dropbear (109 + 143)"
 }
 
@@ -800,22 +816,25 @@ function ins_vnstat(){
 clear
 print_install "Instalando Vnstat"
 # setting vnstat
-apt-get install "${APT_ARGS[@]}" vnstat > /dev/null 2>&1
-/etc/init.d/vnstat restart
-apt-get install "${APT_ARGS[@]}" libsqlite3-dev > /dev/null 2>&1
-wget https://humdi.net/vnstat/vnstat-2.6.tar.gz
-tar zxvf vnstat-2.6.tar.gz
-cd vnstat-2.6
-./configure --prefix=/usr --sysconfdir=/etc && make && make install
-cd
-vnstat -u -i $NET
-sed -i 's/Interface "'""eth0""'"/Interface "'""$NET""'"/g' /etc/vnstat.conf
-chown vnstat:vnstat /var/lib/vnstat -R
-systemctl enable vnstat
-/etc/init.d/vnstat restart
-/etc/init.d/vnstat status
-rm -f /root/vnstat-2.6.tar.gz
-rm -rf /root/vnstat-2.6
+apt-get install "${APT_ARGS[@]}" vnstat libsqlite3-dev > /dev/null 2>&1
+systemctl restart vnstat 2>/dev/null || true
+# O vnstat do apt ja basta. Compilar da fonte exige gcc/make e quebrava a
+# instalacao inteira quando o compilador faltava. So compilamos se faltar.
+if ! command -v vnstat >/dev/null 2>&1; then
+    wget -q https://humdi.net/vnstat/vnstat-2.6.tar.gz -O /tmp/vnstat-2.6.tar.gz && \
+    tar zxf /tmp/vnstat-2.6.tar.gz -C /tmp && \
+    ( cd /tmp/vnstat-2.6 && ./configure --prefix=/usr --sysconfdir=/etc && make && make install ) || \
+    echo -e "${YELLOW} vnstat nao compilado; usando o pacote do apt.${NC}"
+    rm -f /tmp/vnstat-2.6.tar.gz
+    rm -rf /tmp/vnstat-2.6
+fi
+# A opcao -u foi removida nas versoes novas do vnstat.
+vnstat --add -i "$NET" >/dev/null 2>&1 || true
+sed -i 's/^Interface .*/Interface "'"$NET"'"/' /etc/vnstat.conf 2>/dev/null || true
+chown vnstat:vnstat /var/lib/vnstat -R 2>/dev/null || true
+systemctl enable vnstat >/dev/null 2>&1 || true
+systemctl restart vnstat 2>/dev/null || true
+systemctl status vnstat --no-pager -l 2>/dev/null | head -8 || true
 print_success "Vnstat"
 }
 
@@ -824,7 +843,8 @@ clear
 print_install "Instalando OpenVPN"
 #OpenVPN
 run_file "media/openvpn"
-/etc/init.d/openvpn restart
+# No Ubuntu 24.04 nao existe /etc/init.d/openvpn; o servico e systemd.
+systemctl restart openvpn >/dev/null 2>&1 || true
 print_success "OpenVPN"
 }
 
@@ -890,9 +910,12 @@ gotop_latest="$(curl -s https://api.github.com/repos/xxxserxxx/gotop/releases | 
     sed -i '$ i\/swapfile      swap swap   defaults    0 0' /etc/fstab
 
     # > Singkronisasi jam
-    chronyd -q 'server 0.id.pool.ntp.org iburst'
-    chronyc sourcestats -v
-    chronyc tracking -v
+    # No Ubuntu o pacote chrony instala o daemon "chronyd", mas o binario de
+    # consulta e "chronyc" e nao existe comando "chronyd -q". Usamos systemd.
+    systemctl enable chrony >/dev/null 2>&1 || true
+    systemctl restart chrony >/dev/null 2>&1 || true
+    chronyc -a 'burst 4/4' >/dev/null 2>&1 || true
+    chronyc tracking 2>/dev/null || true
     
     run_file "media/bbr.sh" || true
 print_success "Swap 1 G"
@@ -953,8 +976,12 @@ iptables -A FORWARD -m string --algo bm --string "announce" -j DROP
 iptables -A FORWARD -m string --algo bm --string "info_hash" -j DROP
 iptables-save > /etc/iptables.up.rules
 iptables-restore -t < /etc/iptables.up.rules
-netfilter-persistent save
-netfilter-persistent reload
+# netfilter-persistent so existe depois do pacote iptables-persistent;
+# sem o guarda o setup imprime erro e nao persiste as regras.
+if command -v netfilter-persistent >/dev/null 2>&1; then
+    netfilter-persistent save >/dev/null 2>&1 || true
+    netfilter-persistent reload >/dev/null 2>&1 || true
+fi
 
 # remove unnecessary files
 cd
@@ -1013,23 +1040,34 @@ print_install "Instalando Squid Proxy (porta 3128)"
 function ins_restart(){
 clear
 print_install "Reiniciando todos os servicos"
-/etc/init.d/nginx restart || true
-systemctl restart openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || /etc/init.d/openvpn restart || true
-/etc/init.d/ssh restart || systemctl restart ssh || true
-/etc/init.d/dropbear restart || systemctl restart dropbear || true
-/etc/init.d/vnstat restart || systemctl restart vnstat || true
-/etc/init.d/cron restart || systemctl restart cron || true
+systemctl restart nginx >/dev/null 2>&1 || true
+systemctl restart openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
+systemctl restart openvpn-server@vpn >/dev/null 2>&1 || true
+systemctl restart ssh >/dev/null 2>&1 || true
+systemctl restart dropbear >/dev/null 2>&1 || true
+systemctl restart vnstat >/dev/null 2>&1 || true
+systemctl restart cron >/dev/null 2>&1 || true
     systemctl daemon-reload
-    systemctl start netfilter-persistent
-    systemctl enable --now nginx
-    systemctl enable --now xray
-    systemctl enable --now rc-local
-    systemctl enable --now dropbear
+    # netfilter-persistent pode nao existir se o pacote falhou; nao pode travar o setup.
+    systemctl start netfilter-persistent >/dev/null 2>&1 || true
+    systemctl enable --now nginx >/dev/null 2>&1 || true
+    systemctl enable --now xray >/dev/null 2>&1 || true
+    systemctl enable --now rc-local >/dev/null 2>&1 || true
+    systemctl enable --now dropbear >/dev/null 2>&1 || true
     systemctl enable --now openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
+    systemctl enable --now openvpn-server@vpn >/dev/null 2>&1 || true
     systemctl enable --now openvpn >/dev/null 2>&1 || true
-    systemctl enable --now cron
-    systemctl enable --now netfilter-persistent
-    systemctl enable --now ws
+    systemctl enable --now cron >/dev/null 2>&1 || true
+    systemctl enable --now netfilter-persistent >/dev/null 2>&1 || true
+    systemctl enable --now ws >/dev/null 2>&1 || true
+    # O xray precisa do diretorio de log com dono certo, senao falha com
+    # "failed to initialize access logger > permission denied".
+    mkdir -p /var/log/xray
+    touch /var/log/xray/access.log /var/log/xray/error.log
+    chown -R root:root /var/log/xray
+    chmod 755 /var/log/xray
+    chmod 644 /var/log/xray/*.log
+    systemctl restart xray >/dev/null 2>&1 || true
 history -c
 echo "unset HISTFILE" >> /etc/profile
 
@@ -1168,10 +1206,10 @@ function enable_services(){
 clear
 print_install "Ativando servicos"
     systemctl daemon-reload
-    systemctl start netfilter-persistent
-    systemctl enable --now rc-local
-    systemctl enable --now cron
-    systemctl enable --now netfilter-persistent
+    systemctl start netfilter-persistent >/dev/null 2>&1 || true
+    systemctl enable --now rc-local >/dev/null 2>&1 || true
+    systemctl enable --now cron >/dev/null 2>&1 || true
+    systemctl enable --now netfilter-persistent >/dev/null 2>&1 || true
     modprobe tun >/dev/null 2>&1 || true
     systemctl enable --now openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
     systemctl enable --now openvpn-server@vpn >/dev/null 2>&1 || true

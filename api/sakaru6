@@ -7,23 +7,35 @@ login="${1:-}"; pass="${2:-}"; dias="${3:-}"
 [[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
 [[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
 
-IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || echo "82.165.182.12")
-DOMAIN=$(cat /etc/xray/domain 2>/dev/null || echo "de.checker.mobi")
+IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || cat /etc/xray/ipvps 2>/dev/null || echo "127.0.0.1")
+DOMAIN=$(cat /etc/xray/domain 2>/dev/null || hostname -f)
 EXP=$(date -d "$dias days" +"%Y-%m-%d")
 CREATED=$(date -d "0 days" +"%Y-%m-%d")
 
-# Check duplicate
-if grep -qw "$login" /etc/xray/config.json 2>/dev/null; then echo "ERRO|usuario $login ja existe"; exit 3; fi
+CFG=/etc/xray/config.json
 
-python3 -c "
-import json
-d = json.load(open('/etc/xray/config.json'))
-for i in d.get('inbounds',[]):
-    if i.get('protocol')=='shadowsocks' and i.get('port')==654:
-        i['settings']['clients'].append({'method':'chacha20-ietf-poly1305','password':'$pass','email':'$login'})
-json.dump(d, open('/etc/xray/config.json','w'), indent=2)
-" 2>/dev/null
-systemctl restart xray 2>/dev/null || true
+# Duplicidade: procura o marcador do usuario, nao o texto solto
+if grep -qE "^#!# $login " "$CFG" 2>/dev/null; then
+    echo "ERRO|usuario $login ja existe"; exit 3
+fi
+
+# O config.json NAO e JSON puro: tem as linhas de marcador (#ssws, #!# user exp)
+# que os scripts do menu usam com sed. json.load() quebrava aqui e o cliente
+# nunca era criado. Usamos o mesmo padrao sed do addss.
+cp -f "$CFG" "$CFG.bak" 2>/dev/null || true
+sed -i '/#ssws$/a\#!# '"$login $EXP"'\
+},{"password": "'""$pass""'","method": "chacha20-ietf-poly1305","email": "'""$login""'"' "$CFG"
+sed -i '/#ssgrpc$/a\#!# '"$login $EXP"'\
+},{"password": "'""$pass""'","method": "chacha20-ietf-poly1305","email": "'""$login""'"' "$CFG"
+
+if ! /usr/local/bin/xray -test -config "$CFG" >/dev/null 2>&1; then
+    cp -f "$CFG.bak" "$CFG" 2>/dev/null || true
+    echo "ERRO|config invalido apos insercao, revertido"; exit 4
+fi
+systemctl restart xray >/dev/null 2>&1 || true
+
+mkdir -p /etc/shadowsocks
+echo "#!# $login $EXP" >> /etc/shadowsocks/.shadowsocks.db
 
 b64=$(echo -n "chacha20-ietf-poly1305:$pass@$DOMAIN:654" | base64 -w0)
 link="ss://${b64}#SS_${login}"
