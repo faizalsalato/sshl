@@ -57,9 +57,15 @@ fi
 
 NS_HOST="dns.${DOMAIN}"
 
+# Porta em que o dnstt-server escuta. Um registro NS aponta para um HOST, e o
+# resolvedor sempre consulta esse host na 53/udp. Se o dnstt estiver em outra
+# porta, o NS sozinho nao entrega o tunel: precisa de proxy/redirecionamento.
+SLOWDNS_PORT="${SLOWDNS_PORT:-5300}"
+
 log "Dominio : $DOMAIN"
 log "NS host : $NS_HOST"
 log "IP      : $IP"
+log "Porta   : ${SLOWDNS_PORT}/udp"
 echo ""
 
 # ---------- helper de API ----------
@@ -196,7 +202,16 @@ FALHAS=0
 upsert_record "A" "$NS_HOST" "$IP" "false" || FALHAS=$((FALHAS+1))
 
 # NS record: delegacao do subdominio para ele mesmo (padrao do SlowDNS).
-upsert_record "NS" "$NS_HOST" "$NS_HOST" "false" || FALHAS=$((FALHAS+1))
+# So faz sentido quando o dnstt escuta na 53. Em outra porta o registro
+# existiria sem entregar o tunel, entao avisamos em vez de fingir que resolve.
+if [ "$SLOWDNS_PORT" = "53" ]; then
+    upsert_record "NS" "$NS_HOST" "$NS_HOST" "false" || FALHAS=$((FALHAS+1))
+else
+    warn "NS $NS_HOST NAO criado: o dnstt escuta na ${SLOWDNS_PORT}, nao na 53."
+    log "  Um registro NS sempre e consultado na 53. Para publicar o tunel:"
+    log "    - libere a 53 neste servidor e rode com SLOWDNS_PORT=53, ou"
+    log "    - aponte o NS para um proxy DNS que redirecione 53 -> ${SLOWDNS_PORT}"
+fi
 
 echo ""
 if [ "$FALHAS" -gt 0 ]; then
@@ -224,4 +239,11 @@ fi
 echo ""
 ok "Cloudflare configurado para o SlowDNS."
 log "Host do tunel : $NS_HOST"
+log "Porta         : ${SLOWDNS_PORT}/udp"
 log "Chave publica : $(cat /etc/slowdns/server.pub 2>/dev/null || echo '(ainda nao gerada)')"
+if [ "$SLOWDNS_PORT" != "53" ]; then
+    echo ""
+    warn "O tunel esta na porta ${SLOWDNS_PORT}: para conectar de fora e preciso"
+    log "  um proxy DNS que redirecione 53 -> ${SLOWDNS_PORT}, ou mover o dnstt"
+    log "  para a 53 e rodar de novo com SLOWDNS_PORT=53."
+fi

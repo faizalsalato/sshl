@@ -863,7 +863,11 @@ print_install "Configurando DNS do SlowDNS (Cloudflare)"
         echo ""
         echo "  [pulado] Sem token: crie manualmente no painel DNS:"
         echo "    A   dns.${dom}  ->  $(curl -s --max-time 5 ipv4.icanhazip.com 2>/dev/null)"
-        echo "    NS  dns.${dom}  ->  dns.${dom}"
+        if [ "${SLOWDNS_PORT:-5300}" = "53" ]; then
+            echo "    NS  dns.${dom}  ->  dns.${dom}"
+        else
+            echo "    NS  (nao criar: o dnstt esta na ${SLOWDNS_PORT:-5300}, nao na 53)"
+        fi
         echo "  Depois rode: CLOUDFLARE_API_TOKEN=... bash slowdns/dns-cloudflare.sh"
         return 0
     fi
@@ -873,7 +877,8 @@ print_install "Configurando DNS do SlowDNS (Cloudflare)"
     ( umask 077; printf '%s' "$token" > "$token_file" )
     chmod 600 "$token_file"
 
-    CLOUDFLARE_API_TOKEN="$token" bash /tmp/dns-cloudflare.sh "$dom" 2>&1 | sed 's/^/  /'
+    SLOWDNS_PORT="${SLOWDNS_PORT:-5300}" CLOUDFLARE_API_TOKEN="$token" \
+        bash /tmp/dns-cloudflare.sh "$dom" 2>&1 | sed 's/^/  /'
     local rc=${PIPESTATUS[0]}
 
     if [ "$rc" -eq 0 ]; then
@@ -904,12 +909,13 @@ print_install "Instalando modulo do servidor SlowDNS"
     bash /tmp/nameserver 2>&1 | tee -a /root/install.log
 
     # Validacao real: sem isso o setup "passa" com o servico quebrado
-    local ns_dom ip_pub ok=1
+    local ns_dom ip_pub ok=1 sd_port
     ns_dom=$(cat /etc/xray/dns 2>/dev/null)
     ip_pub=$(curl -s --max-time 5 ipv4.icanhazip.com 2>/dev/null || hostname -I | awk '{print $1}')
+    sd_port="${SLOWDNS_PORT:-5300}"
 
     echo ""
-    echo "  Verificando SlowDNS..."
+    echo "  Verificando SlowDNS (porta ${sd_port}/udp)..."
     if [ -x /etc/slowdns/dnstt-server ] && [ -x /etc/slowdns/dnstt-client ]; then
         echo "    binarios: OK"
     else
@@ -926,21 +932,35 @@ print_install "Instalando modulo do servidor SlowDNS"
     systemctl restart server.service client.service >/dev/null 2>&1 || true
     sleep 2
     if systemctl is-active --quiet server.service; then
-        echo "    server.service: ativo (5300/udp)"
+        echo "    server.service: ativo (${sd_port}/udp)"
     else
-        echo "    server.service: FALHOU"; ok=0
+        echo "    server.service: FALHOU"
+        echo "      motivo: $(journalctl -u server -n 3 --no-pager 2>/dev/null | tail -1)"
+        ok=0
     fi
     if systemctl is-active --quiet client.service; then
         echo "    client.service: ativo (127.0.0.1:88)"
     else
         echo "    client.service: FALHOU"; ok=0
     fi
+    # Confirma que a porta esta realmente escutando
+    if ss -uln 2>/dev/null | grep -qE "[:.]${sd_port}[[:space:]]"; then
+        echo "    porta ${sd_port}/udp: escutando"
+    else
+        echo "    porta ${sd_port}/udp: NAO esta escutando"; ok=0
+    fi
 
     echo ""
     echo "  NS para o painel DNS (registro NS + A):"
-    echo "    NS  dns.${ns_dom#dns.}  ->  dns.${ns_dom#dns.}"
-    echo "    A   dns.${ns_dom#dns.}  ->  ${ip_pub}"
+    echo "    NS  ${ns_dom}  ->  ${ns_dom}"
+    echo "    A   ${ns_dom}  ->  ${ip_pub}"
     echo "  PubKey do cliente: $(cat /etc/slowdns/server.pub 2>/dev/null)"
+    if [ "$sd_port" != "53" ]; then
+        echo ""
+        echo "  NOTA: o dnstt esta na ${sd_port}, nao na 53. Um registro NS e"
+        echo "  sempre consultado na 53, entao para publicar o tunel e preciso um"
+        echo "  proxy DNS na frente ou liberar a 53 e usar SLOWDNS_PORT=53."
+    fi
     echo ""
 
     if [ "$ok" -eq 1 ]; then

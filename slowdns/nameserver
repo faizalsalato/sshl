@@ -24,6 +24,29 @@ case "$DOMAIN_PATH" in
 esac
 echo "$NS_DOMAIN" >/etc/xray/dns
 
+# Porta do dnstt-server. Padrao 5300 (nao usa a 53).
+# A 53/udp esta ocupada pelo OpenVPN neste servidor, entao o SlowDNS fica na
+# 5300 e o tunel e alcancado por um proxy DNS na frente (ou por redirecionamento
+# de porta no provedor). Para usar a 53, defina SLOWDNS_PORT=53 quando a porta
+# estiver livre.
+SLOWDNS_PORT="${SLOWDNS_PORT:-5300}"
+case "$SLOWDNS_PORT" in
+    ''|*[!0-9]*) echo "SLOWDNS_PORT invalida: '$SLOWDNS_PORT'"; exit 1 ;;
+esac
+if [ "$SLOWDNS_PORT" -lt 1 ] || [ "$SLOWDNS_PORT" -gt 65535 ]; then
+    echo "SLOWDNS_PORT fora do intervalo: $SLOWDNS_PORT"; exit 1
+fi
+echo "Porta do SlowDNS: ${SLOWDNS_PORT}"
+
+# Aviso util: se a porta pedida estiver ocupada por OUTRO processo, o servico
+# vai falhar no boot. Se quem ocupa for o proprio dnstt-server, e apenas uma
+# reinstalacao: o servico sera reiniciado no fim e nao ha problema.
+if ss -ulnp 2>/dev/null | grep -E "[:.]${SLOWDNS_PORT}[[:space:]]" | grep -qv 'dnstt-server'; then
+    echo "AVISO: a porta ${SLOWDNS_PORT}/udp ja esta em uso por outro processo:"
+    ss -ulnp 2>/dev/null | grep -E "[:.]${SLOWDNS_PORT}[[:space:]]" | grep -v 'dnstt-server' | sed 's/^/  /'
+    echo "  O dnstt nao vai conseguir bindar. Libere a porta ou escolha outra."
+fi
+
 # Deteksi IP public server (fallback: icanhazip -> ipinfo -> hostname -I)
 SERVER_IP=$(curl -s ipv4.icanhazip.com 2>/dev/null || curl -s ipinfo.io/ip 2>/dev/null || hostname -I | awk '{print $1}')
 echo "IP do servidor detectado: ${SERVER_IP}"
@@ -50,13 +73,29 @@ cp -f "${LOCAL_SLOWDNS}/server" /etc/systemd/system/server.service
 # apontando para o dominio/IP de outro VPS e o tunel nao funciona.
 sed -i "s/dns\.usa\.checker\.mobi/${NS_DOMAIN}/g" /etc/systemd/system/client.service /etc/systemd/system/server.service
 sed -i "s/174\.138\.21\.128/${SERVER_IP}/g" /etc/systemd/system/client.service /etc/systemd/system/server.service
+
+# Porta do servidor e do client. O client aponta para 127.0.0.1:<porta>.
+# Sem fixar aqui, o unit manteria a porta do arquivo original e a troca de
+# SLOWDNS_PORT nao teria efeito.
+sed -i -E "s|-udp :[0-9]+|-udp :${SLOWDNS_PORT}|" /etc/systemd/system/server.service
+sed -i -E "s|-udp 127\.0\.0\.1:[0-9]+|-udp 127.0.0.1:${SLOWDNS_PORT}|" /etc/systemd/system/client.service
+
 systemctl daemon-reload
 systemctl enable --now server.service client.service || true
 
 echo "SlowDNS NS: $NS_DOMAIN"
 echo "Server IP: ${SERVER_IP}"
+echo "Porta: ${SLOWDNS_PORT}/udp"
 echo "PubKey: $(cat /etc/slowdns/server.pub 2>/dev/null)"
 echo ""
 echo "Registros DNS necessarios no painel do dominio:"
 echo "  NS   ${NS_DOMAIN}   ->  ${NS_DOMAIN}"
 echo "  A    ${NS_DOMAIN}   ->  ${SERVER_IP}"
+echo ""
+if [ "$SLOWDNS_PORT" != "53" ]; then
+    echo "NOTA: o SlowDNS esta na porta ${SLOWDNS_PORT}, nao na 53."
+    echo "  Um registro NS aponta para o host, e o resolvedor sempre consulta na 53."
+    echo "  Para o tunel funcionar de fora e preciso um proxy DNS na frente"
+    echo "  (ex: iptables REDIRECT 53 -> ${SLOWDNS_PORT} em outra maquina) ou"
+    echo "  liberar a 53 neste servidor e rodar com SLOWDNS_PORT=53."
+fi
