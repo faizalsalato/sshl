@@ -76,6 +76,16 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
     uma chave, tres listeners (1194/tcp, 2200/udp, 53/udp) e `MASQUERADE`
     para as tres redes. Detalhes na correcao critica 11.
 
+  27. **Protocolos do Xray testados e consertados** - os 8 caminhos (VLESS,
+      VMess, Trojan, Shadowsocks, cada um em WebSocket e em gRPC) foram
+      testados com cliente real e trafego saindo pela internet. Comecaram 3 de
+      8 no WS e 0 de 4 no gRPC; terminaram 8 de 8. Tres defeitos: os vhosts
+      gRPC escutavam em 1010/1013 esperando um sslh que esta mascarado (e a 443
+      nao tinha HTTP/2), o regex /vless do WS casava com /vless-grpc e engolia
+      o gRPC, e o processo do Xray estava com a lista de clientes antiga em
+      memoria (UUID valido no disco, rejeitado ate reiniciar). Detalhes na
+      secao "Protocolos do Xray: os 8 caminhos testados".
+
 ---
 
 ## 🔧 Correções Críticas (causa → solução)
@@ -238,6 +248,73 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 
 ---
 
+## 🧪 Protocolos do Xray: os 8 caminhos testados
+
+Teste real, com cliente Xray na propria maquina e `curl` saindo pela internet
+(`ifconfig.me` devolvendo o IP do servidor). Nao e teste de porta aberta: e
+trafego passando.
+
+| Protocolo | WebSocket (443) | gRPC (443) |
+|-----------|-----------------|------------|
+| VLESS | OK | OK |
+| VMess | OK | OK |
+| Trojan | OK | OK |
+| Shadowsocks | OK | OK |
+
+**8 de 8 funcionando.** Antes deste teste, 3 de 8 no WS e 0 de 4 no gRPC.
+
+### Defeito 1 — gRPC nao existia na 443
+
+Os inbounds gRPC do Xray (10005-10008) estavam publicados em dois vhosts do
+`/etc/nginx/conf.d/xray.conf` que escutavam em **1010** e **1013** com
+`proxy_protocol`, esperando o sslh na frente. O sslh esta **mascarado** desde
+que o nginx assumiu a 443. Nada alimentava essas portas: os quatro protocolos
+gRPC estavam mortos, e a 443 so negociava HTTP/1.1.
+
+Correcao: HTTP/2 na 443 (`listen 443 ssl http2;` — a sintaxe `http2 on;` so
+existe a partir do nginx 1.25, e aqui e 1.24) e os `location` de gRPC trazidos
+para o vhost TLS via `media/xray-grpc-locations.conf`.
+
+### Defeito 2 — o regex do WS engolia o gRPC
+
+Mesmo com HTTP/2 ligado, `vless-grpc` e `vmess-grpc` continuavam falhando.
+Causa: os locations de WS sao `location ~ /vless` e `location ~ /vmess` —
+regex, e `/vless-grpc` **casa** com `/vless`. O nginx escolhe o primeiro regex
+que casa, entao o pedido gRPC caia no proxy de WebSocket e virava um upgrade
+WS para o inbound 10001, que nao fala gRPC. Trojan e SS gRPC funcionavam
+justamente porque `/trojan-ws` e `/ss-ws` nao sao prefixo de `/trojan-grpc`
+nem de `/ss-grpc`.
+
+Correcao: regex do gRPC ancorados com `^` (`location ~ ^/vless-grpc`) e o
+include do gRPC **antes** do include do WS no vhost. As duas coisas, porque a
+ordem de include decide o desempate entre regex.
+
+### Defeito 3 — UUID rejeitado ate reiniciar o Xray
+
+`plughin` levava `rejected proxy/vless/encoding: invalid request user id` no
+access.log, com o UUID presente e valido no `config.json`. O mesmo UUID
+funcionava num processo Xray novo. Depois de `systemctl restart xray`, passou
+a ser aceito (`accepted ... email: plughin`).
+
+Ou seja: o processo em memoria nao tinha o cliente que estava no disco. O
+`limit-ip` reinicia o Xray quando remove alguem, mas o painel (`api/server.js`,
+linhas 122-132) faz `sed -i` no `config.json` e reinicia numa sequencia que
+pode deixar o processo com o estado antigo. Vale sempre conferir
+`systemctl show xray -p ActiveEnterTimestamp` contra o mtime do config depois
+de mexer em usuario pelo painel.
+
+### Nota sobre os UUIDs por inbound
+
+Cada inbound tem a **sua** lista de clientes, e elas nao sao iguais:
+
+- 10001 (vless ws) e 10005 (vless grpc): `plughin`, `teersd`, `faizal`, `jone`
+- 10002 (vmess ws) e 10006 (vmess grpc): `plughin`, `teel`
+
+Um cliente que existe no VLESS nao necessariamente existe no VMess. Isso
+explica falhas que parecem de transporte e sao so de credencial.
+
+---
+
 ## 📊 Arquitetura Final (portas e serviços)
 
 | Porta | Serviço | Fluxo |
@@ -246,8 +323,8 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | 109 | Dropbear | direto (backend de tudo) |
 | 143 | WS Proxy Python (`ws143.py`) | SSH over WS / CONNECT / SSH cru -> dropbear 109 |
 | 8080 | WS Proxy Go (`ws`) | REDIRECT -> 10015 -> dropbear 109 (mesmo servico da 10015) |
-| 443 | SSLH | ssh→109, tls→8443, resto→80 |
-| 8443 | HAProxy | Xray TLS (WS/gRPC) |
+| 443 | nginx | SSH WS/TLS -> 10015; Xray WS -> 10001-10004; Xray gRPC (HTTP/2) -> 10005-10008 |
+| 8443, 2087, 2096 | nginx | SSH WS/TLS -> 10015; Xray WS -> 10001-10004 |
 | 444 | Stunnel4 | TLS → Dropbear 109 |
 | 80, 8880 | Python WS Proxy | WS → Dropbear 109 |
 | 3128 | Squid | proxy HTTP |

@@ -709,6 +709,11 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
     fi
     mkdir -p /etc/nginx/snippets
     fetch_file "media/snippets/xray-ws-locations.conf" "/etc/nginx/snippets/xray-ws-locations.conf" >/dev/null 2>&1
+    # gRPC do Xray. O include deste snippet tem de vir ANTES do de WS no vhost:
+    # os locations de WS sao regex (/vless, /vmess) e casariam com /vless-grpc
+    # e /vmess-grpc, engolindo o gRPC. Por isso os regex daqui sao ancorados
+    # com ^ e o include vem primeiro.
+    fetch_file "media/xray-grpc-locations.conf" "/etc/nginx/snippets/xray-grpc-locations.conf" >/dev/null 2>&1
 
     # OpenVPN TCP na 8081. Precisa ser stream (TCP puro): no bloco http o nginx
     # espera resposta HTTP do upstream e o OpenVPN nao fala HTTP (502).

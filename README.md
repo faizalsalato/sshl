@@ -34,7 +34,7 @@ Leia ate o final antes de realizar a instalacao!
 |--------------------------------|----------------------------------------|
 | OpenSSH (direct)               | 22, 2222, 2223 (TCP)                   |
 | Dropbear (direct)              | 109 (TCP)                              |
-| SSLH (multiplexador SSH/TLS)   | 443 (TCP) -> SSH 109 / TLS 8443        |
+| Nginx 443 (SSH WS/TLS + Xray)  | 443 (TCP) -> SSH WS 10015; Xray WS 10001-10004; Xray gRPC (HTTP/2) 10005-10008 |
 | WS Proxy (SSH over WS, faizalsalato) | 143 (TCP) -> Dropbear 109 (Python puro) |
 | Stunnel4 (TLS -> SSH)          | 444 (TCP)                              |
 | Squid Proxy (HTTP)             | 3128 (TCP)                             |
@@ -168,12 +168,19 @@ pelo token `email:`:
 
 ### Xray Core (via WS/WSS/gRPC)
 
-| Protocolo                      | Caminho / Portas                          |
-|--------------------------------|----------------------------------------|
-| Vless WS / gRPC                | 80 (Non-TLS) / 8443 (TLS)              |
-| Vmess WS / gRPC                | 80 (Non-TLS) / 8443 (TLS)              |
-| Trojan WS / gRPC               | 80 (Non-TLS) / 8443 (TLS)              |
-| Shadowsocks WS / gRPC          | 80 (Non-TLS) / 8443 (TLS)              |
+Testado de ponta a ponta em 07/12/2026: 8 de 8 caminhos com trafego real
+saindo pela internet.
+
+| Protocolo           | WebSocket (443, TLS) | gRPC (443, HTTP/2) |
+|---------------------|----------------------|--------------------|
+| Vless               | `/vless` -> 10001    | `/vless-grpc` -> 10005 |
+| Vmess               | `/vmess` -> 10002    | `/vmess-grpc` -> 10006 |
+| Trojan              | `/trojan-ws` -> 10003| `/trojan-grpc` -> 10007 |
+| Shadowsocks         | `/ss-ws` -> 10004    | `/ss-grpc` -> 10008 |
+
+Os mesmos caminhos tambem respondem em 8443/2087/2096 (TLS, sem HTTP/2: o
+gRPC so no 443). O gRPC precisa de HTTP/2 no vhost e de o include do gRPC vir
+antes do include de WS, senao o regex `/vless` casa com `/vless-grpc`.
 
 ### SlowDNS & UDP
 
