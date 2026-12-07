@@ -41,6 +41,7 @@ Leia ate o final antes de realizar a instalacao!
 | NoobzVPN (TCP std)             | 8082 (TCP)                             |
 | NoobzVPN (TCP SSL)             | 7443 (TCP)                             |
 | OpenVPN TCP                    | 1194 (TCP)                             |
+| OpenVPN TCP (WS)               | 8081 (TCP) -> 1194                     |
 | OpenVPN UDP                    | 2200 (UDP)                             |
 | Nginx Panel (SSL)              | 81 (HTTPS)                             |
 
@@ -86,6 +87,18 @@ OUTPUT), persistidas pelo `netfilter-persistent`.
 
 O `muxws` continua cuidando de 8880 e 2082 (esses ainda passam pelo nginx no
 loopback).
+
+A 8081 e o OpenVPN TCP exposto por WebSocket. Tem que ser `stream` (TCP puro),
+nao bloco `http`: no bloco `http` o nginx espera uma resposta HTTP do upstream
+antes de fazer o upgrade, e o OpenVPN nao fala HTTP (dava `502 Bad Gateway`).
+Config em `/etc/nginx/stream.d/ovpn.conf`, modulo `libnginx-mod-stream`:
+
+```
+cliente -> nginx stream:8081 -> openvpn:1194
+```
+
+Antes ela apontava para a 10012 (o `ws` Go), que fazia um segundo handshake WS e
+injetava outro header HTTP dentro do tunel.
 
 ### Xray Core (via WS/WSS/gRPC)
 

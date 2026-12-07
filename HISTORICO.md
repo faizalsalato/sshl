@@ -48,6 +48,20 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
     iptables para a 10015: mesmo processo, mesmo comportamento. Regras em
     `PREROUTING` e `OUTPUT`, persistidas em `/etc/iptables/rules.v4`.
     O `muxws` fica so com 8880 e 2082.
+23. **Porta 8081 (OpenVPN over WS) consertada** — estava no bloco `http` do
+    nginx apontando para a 10012 (o `ws` Go). Dois defeitos: o nginx espera
+    resposta HTTP do upstream antes do upgrade (dava `502 Bad Gateway` /
+    `upstream prematurely closed connection`), e a 10012 fazia um **segundo**
+    handshake WS, injetando outro header HTTP dentro do tunel (o cliente
+    OpenVPN via `Bad encapsulated packet length (18516)` = `"HT"`). Movida para
+    `/etc/nginx/stream.d/ovpn.conf` como TCP puro -> 1194, com o modulo
+    `libnginx-mod-stream` instalado (no Ubuntu ele e dinamico e nao estava
+    carregado: `unknown directive "stream"`).
+24. **Certificado do OpenVPN expirado** — `server.crt` de 2021 venceu em
+    18/06/2023, e o `tcp.ovpn`/`udp.ovpn`/`ws-ssl.ovpn` traziam a CA velha
+    (`CN=ChangeMe`) enquanto o servidor ja usava a PKI nova (`CN=vpn-ca`).
+    Emitido `vpn-server-2026` (10 anos) na easy-rsa, trocado em
+    `server-tcp`/`server-udp`, e a CA dos tres `.ovpn` alinhada com `vpn-ca`.
 
 ---
 
@@ -146,6 +160,7 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | 3128 | Squid | proxy HTTP |
 | 8082, 7443 | NoobzVPN | OpenConnect |
 | 1194, 2200 | OpenVPN | TCP/UDP |
+| 8081 | OpenVPN TCP over WS | nginx stream -> 1194 (TCP puro) |
 | 5300 UDP | SlowDNS (dnstt) | → Dropbear 109 |
 | 53 UDP | UDP Custom | redirect → 5300 |
 | 7100-7300 UDP | BadVPN/UDP-mini | |
@@ -177,6 +192,7 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | `media/ws-proxy.py` | Python WS proxy (formato faizalsalato, portas 80/8880) |
 | `media/ws143.py` | Proxy Python da porta 143 -> dropbear 109 (WS + CONNECT + SSH cru) |
 | `media/ws143.service` | Unit do `ws143` (porta 143) |
+| `media/nginx-stream-ovpn.conf` | Stream do nginx: 8081 -> 1194 (OpenVPN TCP puro) |
 | `media/stunnel.conf` | Stunnel 444 |
 | `media/squid.conf` | Squid 3128 |
 | `sslh-default` | SSLH config |

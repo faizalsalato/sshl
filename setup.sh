@@ -560,6 +560,17 @@ function ensure_nginx_includes() {
     fi
 }
 
+function ensure_nginx_stream_include() {
+    local conf=/etc/nginx/nginx.conf
+    [ -f "$conf" ] || return 0
+    # O bloco stream tem que ficar FORA do bloco http.
+    if grep -q 'stream\.d' "$conf"; then
+        return 0
+    fi
+    printf '\nstream {\n    include /etc/nginx/stream.d/*.conf;\n}\n' >> "$conf"
+    echo -e "${YELLOW}Adicionado bloco stream (stream.d) ao nginx.conf${NC}"
+}
+
 function make_folder_xray() {
 rm -rf /etc/vmess/.vmess.db
     rm -rf /etc/vless/.vless.db
@@ -698,6 +709,17 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
     fi
     mkdir -p /etc/nginx/snippets
     fetch_file "media/snippets/xray-ws-locations.conf" "/etc/nginx/snippets/xray-ws-locations.conf" >/dev/null 2>&1
+
+    # OpenVPN TCP na 8081. Precisa ser stream (TCP puro): no bloco http o nginx
+    # espera resposta HTTP do upstream e o OpenVPN nao fala HTTP (502).
+    mkdir -p /etc/nginx/stream.d
+    fetch_file "media/nginx-stream-ovpn.conf" "/etc/nginx/stream.d/ovpn.conf" >/dev/null 2>&1
+    # O modulo stream e dinamico no Ubuntu; sem ele o nginx -t falha com
+    # "unknown directive stream".
+    if ! dpkg -s libnginx-mod-stream >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y libnginx-mod-stream >/dev/null 2>&1 || true
+    fi
+    ensure_nginx_stream_include
 
     # NAO instalar /etc/nginx/nginx.conf. Qualquer arquivo estatico que a gente
     # envie nao conhece os log_format deste servidor (ex.: bypass_redacted) e
