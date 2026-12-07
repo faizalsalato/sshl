@@ -12,6 +12,12 @@
 *_ed25519
 id_*
 
+# Pacote de PKI do OpenVPN antigo: contem ca.key e server.key (chave privada
+# da CA). Nao e usado por nada desde que media/openvpn passou a gerar a PKI
+# no proprio servidor. Fica no disco para consulta, fora do Git.
+media/vpn.zip
+media/vpn.zip.bak
+
 # --- Artefatos de deploy e diagnostico (contem IP e senha do servidor) ---
 _deploy/
 *.log
