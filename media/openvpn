@@ -87,6 +87,240 @@ modprobe tun >/dev/null 2>&1
 echo "tun" > /etc/modules-load.d/openvpn-tun.conf 2>/dev/null
 
 #------------------------------------------------------------------------------
+# 2. Autenticacao: base propria de usuarios
+#------------------------------------------------------------------------------
+# O validador e o gerenciador ficam em /usr/local/sbin. O validador le a senha
+# por arquivo (via-file), porque o OpenVPN 2.6 nao exporta a senha no ambiente.
+cat > /usr/local/sbin/ovpn-auth <<'OVPNAUTH'
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ovpn-auth - valida usuario/senha do OpenVPN contra /etc/openvpn/users.db
+
+Chamado com: auth-user-pass-verify /usr/local/sbin/ovpn-auth via-file
+O OpenVPN grava usuario na linha 1 e senha na linha 2 de um temporario e passa
+o caminho em argv[1]. via-env nao serve: o OpenVPN 2.6 nao exporta a senha no
+ambiente para scripts, so o username.
+
+Sai 0 para aceitar, 1 para negar. Base: login:sal_b64:hash_b64:expira
+Hash PBKDF2-HMAC-SHA256, 200000 iteracoes. Senha em claro nunca vai ao disco.
+"""
+import os, sys, hmac, base64, hashlib, datetime
+
+DB = '/etc/openvpn/users.db'
+LOG = '/var/log/openvpn/auth.log'
+ITER = 200000
+
+
+def registrar(usuario, resultado):
+    try:
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        with open(LOG, 'a', encoding='utf-8') as f:
+            f.write('%s user=%s resultado=%s\n' % (
+                datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                usuario or '-', resultado))
+    except Exception:
+        pass
+
+
+def ler_credenciais():
+    if len(sys.argv) > 1 and sys.argv[1] and os.path.isfile(sys.argv[1]):
+        try:
+            with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
+                linhas = f.read().splitlines()
+        except Exception:
+            return '', ''
+        return (linhas[0].strip() if linhas else '',
+                linhas[1] if len(linhas) > 1 else '')
+    return os.environ.get('username', ''), os.environ.get('password', '')
+
+
+def verificar(usuario, senha):
+    if not usuario or not senha:
+        return False, 'credencial vazia'
+    if not os.path.exists(DB):
+        return False, 'base de usuarios ausente'
+    try:
+        with open(DB, encoding='utf-8') as f:
+            linhas = f.read().splitlines()
+    except Exception as e:
+        return False, 'erro lendo base (%s)' % e
+
+    for linha in linhas:
+        linha = linha.strip()
+        if not linha or linha.startswith('#'):
+            continue
+        partes = linha.split(':')
+        if len(partes) < 4:
+            continue
+        u, sal, esperado, expira = partes[0], partes[1], partes[2], partes[3]
+        if u != usuario:
+            continue
+        if expira and expira != 'never':
+            try:
+                if datetime.date.today() > datetime.date.fromisoformat(expira):
+                    return False, 'expirado em %s' % expira
+            except ValueError:
+                pass
+        try:
+            calc = hashlib.pbkdf2_hmac('sha256', senha.encode('utf-8'),
+                                       base64.b64decode(sal), ITER)
+        except Exception:
+            return False, 'registro corrompido'
+        if hmac.compare_digest(base64.b64encode(calc).decode(), esperado):
+            return True, 'ok'
+        return False, 'senha incorreta'
+    return False, 'usuario desconhecido'
+
+
+def main():
+    usuario, senha = ler_credenciais()
+    ok, motivo = verificar(usuario, senha)
+    registrar(usuario, motivo)
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+OVPNAUTH
+
+cat > /usr/local/sbin/ovpn-user <<'OVPNUSER'
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ovpn-user - gerencia usuarios do OpenVPN
+
+    ovpn-user add <login> <senha> [dias]
+    ovpn-user passwd <login> <senha>
+    ovpn-user del <login>
+    ovpn-user list
+"""
+import os, sys, base64, hashlib, secrets, datetime
+
+DB = '/etc/openvpn/users.db'
+ITER = 200000
+
+
+def carregar():
+    if not os.path.exists(DB):
+        return []
+    with open(DB, encoding='utf-8') as f:
+        return [l for l in f.read().splitlines() if l.strip()]
+
+
+def gravar(linhas):
+    os.makedirs(os.path.dirname(DB), exist_ok=True)
+    tmp = DB + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(linhas) + '\n')
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, DB)
+
+
+def hash_senha(senha):
+    sal = secrets.token_bytes(16)
+    h = hashlib.pbkdf2_hmac('sha256', senha.encode('utf-8'), sal, ITER)
+    return base64.b64encode(sal).decode(), base64.b64encode(h).decode()
+
+
+def achar(linhas, login):
+    for i, l in enumerate(linhas):
+        if l.split(':')[0] == login:
+            return i
+    return -1
+
+
+def cmd_add(login, senha, dias):
+    if not login or not senha:
+        print('USO: ovpn-user add <login> <senha> [dias]')
+        return 1
+    if len(senha) < 6:
+        print('ERRO: senha precisa de ao menos 6 caracteres')
+        return 2
+    expira = 'never'
+    if dias:
+        expira = (datetime.date.today() +
+                  datetime.timedelta(days=int(dias))).isoformat()
+    sal, h = hash_senha(senha)
+    linhas = carregar()
+    i = achar(linhas, login)
+    novo = '%s:%s:%s:%s' % (login, sal, h, expira)
+    if i >= 0:
+        linhas[i] = novo
+        acao = 'senha trocada'
+    else:
+        linhas.append(novo)
+        acao = 'criado'
+    gravar(linhas)
+    print('OK|%s|%s|expira=%s' % (login, acao, expira))
+    return 0
+
+
+def cmd_del(login):
+    linhas = carregar()
+    i = achar(linhas, login)
+    if i < 0:
+        print('ERRO|usuario %s nao existe' % login)
+        return 3
+    del linhas[i]
+    gravar(linhas)
+    print('OK|%s removido' % login)
+    return 0
+
+
+def cmd_list():
+    linhas = carregar()
+    if not linhas:
+        print('nenhum usuario')
+        return 0
+    hoje = datetime.date.today()
+    print('%-20s %-12s %s' % ('USUARIO', 'EXPIRA', 'STATUS'))
+    for l in linhas:
+        p = l.split(':')
+        if len(p) < 4:
+            continue
+        u, exp = p[0], p[3]
+        if exp == 'never':
+            st = 'ativo'
+        else:
+            try:
+                st = 'ativo' if datetime.date.fromisoformat(exp) >= hoje else 'EXPIRADO'
+            except ValueError:
+                st = 'data invalida'
+        print('%-20s %-12s %s' % (u, exp, st))
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 1
+    c = sys.argv[1]
+    if c == 'add':
+        return cmd_add(sys.argv[2] if len(sys.argv) > 2 else '',
+                       sys.argv[3] if len(sys.argv) > 3 else '',
+                       sys.argv[4] if len(sys.argv) > 4 else None)
+    if c == 'passwd':
+        return cmd_add(sys.argv[2], sys.argv[3], None)
+    if c == 'del':
+        return cmd_del(sys.argv[2] if len(sys.argv) > 2 else '')
+    if c in ('list', 'ls'):
+        return cmd_list()
+    print(__doc__)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
+OVPNUSER
+
+chmod 755 /usr/local/sbin/ovpn-auth /usr/local/sbin/ovpn-user
+chown root:root /usr/local/sbin/ovpn-auth /usr/local/sbin/ovpn-user
+touch /etc/openvpn/users.db
+chmod 600 /etc/openvpn/users.db
+mkdir -p /var/log/openvpn
+chmod 755 /var/log/openvpn
+log "validador de senha proprio instalado (ovpn-auth + ovpn-user)"
+
+#------------------------------------------------------------------------------
 # 2. PKI unica
 #------------------------------------------------------------------------------
 # Reaproveita /etc/openvpn/easy-rsa se ja tiver CA. A PKI velha em
@@ -183,8 +417,18 @@ write_server_config() {
         echo "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
         echo "auth SHA256"
         echo ""
-        echo "# --- login por usuario/senha do sistema ---"
-        echo "plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login"
+        echo "# --- login por usuario/senha (base propria, nao PAM) ---"
+        echo "# O plugin PAM so autentica usuario DO SISTEMA. O painel cria usuarios"
+        echo "# que existem apenas no config.json do Xray, entao quem era criado no"
+        echo "# painel recebia AUTH_FAILED aqui. A base agora e /etc/openvpn/users.db,"
+        echo "# gerenciada por ovpn-user."
+        echo "#"
+        echo "# via-file, nao via-env: o OpenVPN 2.6 nao exporta a senha no ambiente"
+        echo "# para scripts (so o username), entao via-env entrega senha vazia e todo"
+        echo "# login falha. via-file grava usuario e senha num temporario e passa o"
+        echo "# caminho em argv[1]."
+        echo "auth-user-pass-verify /usr/local/sbin/ovpn-auth via-file"
+        echo "script-security 2"
         echo "verify-client-cert none"
         echo "username-as-common-name"
         echo "duplicate-cn"

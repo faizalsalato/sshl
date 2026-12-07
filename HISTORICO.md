@@ -377,6 +377,64 @@ explica falhas que parecem de transporte e sao so de credencial.
 
 ---
 
+## 🔐 OpenVPN: por que nao conectava
+
+O sintoma era "o OpenVPN nao conecta" e um erro de certificado do usuario. Os
+tres servidores estavam de pe, escutando, com NAT correto e certificado valido
+ate 2036. O cliente negociava TLS, trocava certificado, recebia `VERIFY OK` nas
+duas profundidades e morria em `AUTH_FAILED`.
+
+Tres causas, e as tres invisiveis de fora:
+
+**1. O plugin PAM so conhece usuario do Linux.** Os configs usavam
+`plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login`. O painel cria
+usuarios que existem apenas no `config.json` do Xray (`plughin`, `teersd`,
+`faizal`, `jone`) e nunca no `/etc/passwd`. O log entregava o diagnostico:
+`pam_unix(login:auth): check pass; user unknown`. Um usuario do sistema
+(`root`) conectava inteiro: `PUSH_REPLY` e `Initialization Sequence Completed`.
+Nenhum usuario do painel conectava.
+
+**2. `via-env` nao entrega a senha.** Mesmo com validador proprio, a senha
+chegava vazia. O OpenVPN 2.6 nao exporta `password` no ambiente para scripts de
+`auth-user-pass-verify`, so `username`. Um script de depuracao mostrou
+`username=[teste2026]` e `password=[]`. A correcao e `via-file`: o OpenVPN grava
+usuario na linha 1 e senha na linha 2 de um temporario e passa o caminho em
+`argv[1]`. Confirmado com o arquivo lido linha a linha.
+
+**3. `PrivateTmp=yes` na unit.** A unit `openvpn-server@.service` roda com
+`PrivateTmp=yes`, entao um script em `/tmp` e invisivel para o servico
+(`No such file or directory`). Scripts de autenticacao vao em
+`/usr/local/sbin`, nunca em `/tmp`.
+
+O que ficou no lugar:
+
+| Item | Onde |
+|------|------|
+| Validador | `/usr/local/sbin/ovpn-auth` (Python, `via-file`) |
+| Gerenciador | `/usr/local/sbin/ovpn-user` (`add`/`passwd`/`del`/`list`) |
+| Base | `/etc/openvpn/users.db` (PBKDF2-HMAC-SHA256, 200000 iteracoes) |
+| Auditoria | `/var/log/openvpn/auth.log` (aceito, senha errada, expirado) |
+
+A senha em claro nunca vai para o disco. Criar usuario de VPN deixou de ser
+`adduser NOME` e passou a ser `ovpn-user add NOME SENHA [dias]`, com validade
+por usuario. O `media/openvpn` ja instala os dois scripts e a base, e o
+`setup.sh` reinicia os tres listeners.
+
+Teste final, com tunel real e trafego: os tres protocolos autenticaram e
+subiram com IP nas tres redes (`10.6.0.2`, `10.7.0.2`, `10.66.66.2`), e o
+`8081` (OVPN sobre WebSocket) tambem estabeleceu. O `ping` no gateway da 10.0%
+de perda por causa do `route-nopull` do teste, mas o DNS atravessou o tunel e
+respondeu, que e a prova que importa.
+
+Sobre o "erro de certificado": o aviso `WARNING: Your certificate has expired!`
+que aparece no log e **historico**. A ultima ocorrencia e das 05:00 de
+07/12/2026, antes da renovacao; o certificado atual (`vpn-server-2026`) vale
+ate 04/12/2036. A CA embutida nos cinco `.ovpn` bate, por fingerprint SHA-256,
+com a CA do servidor. Se o cliente ainda reclamar, ele esta com um `.ovpn`
+antigo em cache: baixe de novo.
+
+---
+
 ## 🚀 Como continuar no servidor
 
 ```bash

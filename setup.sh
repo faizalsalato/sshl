@@ -1228,7 +1228,21 @@ print_install "Instalando OpenVPN"
 run_file "media/openvpn"
 # No Ubuntu 24.04 nao existe /etc/init.d/openvpn; o servico e systemd.
 systemctl restart openvpn >/dev/null 2>&1 || true
-print_success "OpenVPN"
+# Os tres listeners do template unificado.
+systemctl restart openvpn-server@server-tcp openvpn-server@server-udp \
+    openvpn-server@vpn >/dev/null 2>&1 || true
+# A autenticacao NAO e mais por PAM. O plugin PAM so aceita usuario do sistema,
+# e o painel cria usuarios que existem apenas no config.json do Xray — entao
+# todo usuario criado no painel levava AUTH_FAILED no OpenVPN. A base agora e
+# /etc/openvpn/users.db, com senha em PBKDF2 e validade por usuario:
+#     ovpn-user add <login> <senha> [dias]
+#     ovpn-user list
+#     ovpn-user del <login>
+if [ -x /usr/local/sbin/ovpn-user ]; then
+    print_success "OpenVPN (usuarios: ovpn-user add <login> <senha> [dias])"
+else
+    print_success "OpenVPN"
+fi
 }
 
 function ins_openvpn_udp53(){

@@ -60,14 +60,33 @@ listeners. Tudo em `media/openvpn`, que e idempotente (pode rodar de novo).
 
 - **PKI:** `/etc/openvpn/easy-rsa` (CA `CN=vpn-ca`), servidor `vpn-server-2026`.
 - **tls-crypt:** `/etc/openvpn/server/tls-crypt.key`, a mesma para todos.
-- **Autenticacao:** usuario e senha do sistema (PAM). O cliente nao leva
-  certificado proprio, so a CA e a chave `tls-crypt`. Novo usuario de VPN =
-  `adduser NOME`.
+- **Autenticacao:** base propria em `/etc/openvpn/users.db`, gerenciada por
+  `ovpn-user`. O cliente nao leva certificado proprio, so a CA e a chave
+  `tls-crypt`. Senha em PBKDF2-HMAC-SHA256 (200000 iteracoes), com validade
+  por usuario. Auditoria em `/var/log/openvpn/auth.log`.
+
+```
+ovpn-user add fulano senha123 30   # cria (ou troca a senha), 30 dias
+ovpn-user add cicrano senha456     # sem prazo
+ovpn-user list                     # quem existe e ate quando
+ovpn-user del fulano               # remove
+```
+
 - **NAT:** `MASQUERADE` + `FORWARD` para as tres redes, persistido em
   `/etc/iptables/rules.v4`. Sem isso o tunel sobe mas nao passa trafego.
 
 Duas armadilhas que ja custaram tempo:
 
+- **Nao** usar o plugin PAM (`openvpn-plugin-auth-pam.so login`). Ele so
+  autentica usuario **do sistema**. O painel cria usuarios que existem apenas
+  no `config.json` do Xray, e nao no Linux. Resultado: o tunel negociava TLS,
+  trocava certificado, e morria em `AUTH_FAILED` com
+  `pam_unix(login:auth): check pass; user unknown`. Era exatamente o sintoma de
+  "o OpenVPN nao conecta".
+- **Nao** usar `auth-user-pass-verify ... via-env`. O OpenVPN 2.6 nao exporta a
+  senha no ambiente para scripts, so o `username`. O script recebe senha vazia
+  e nega todo mundo. Use `via-file`: o OpenVPN grava usuario e senha num
+  temporario e passa o caminho em `argv[1]`.
 - **Nao** rodar dois instaladores de OpenVPN. Antes existiam `media/openvpn`
   (PKI `CN=ChangeMe`, de 2021) e `install-openvpn-udp53.sh` (PKI
   `CN=vpn-ca`), cada um com a sua chave `tls-crypt`. O cliente so funcionava
@@ -166,21 +185,47 @@ pelo token `email:`:
                                    ^campo 4
 ```
 
-### Xray Core (via WS/WSS/gRPC)
+### Xray Core (via WS/WSS/gRPC/XHTTP)
 
 Testado de ponta a ponta em 07/12/2026: 8 de 8 caminhos com trafego real
-saindo pela internet.
+saindo pela internet, mais 3 de 3 no XHTTP.
 
-| Protocolo           | WebSocket (443, TLS) | gRPC (443, HTTP/2) |
-|---------------------|----------------------|--------------------|
-| Vless               | `/vless` -> 10001    | `/vless-grpc` -> 10005 |
-| Vmess               | `/vmess` -> 10002    | `/vmess-grpc` -> 10006 |
-| Trojan              | `/trojan-ws` -> 10003| `/trojan-grpc` -> 10007 |
-| Shadowsocks         | `/ss-ws` -> 10004    | `/ss-grpc` -> 10008 |
+| Protocolo           | WebSocket (443, TLS) | gRPC (443, HTTP/2) | XHTTP (443, TLS) |
+|---------------------|----------------------|--------------------|------------------|
+| Vless               | `/vless` -> 10001    | `/vless-grpc` -> 10005 | `/xhttp-one` -> 10011 |
+| Vmess               | `/vmess` -> 10002    | `/vmess-grpc` -> 10006 | `/xhttp-up` -> 10013 |
+| Trojan              | `/trojan-ws` -> 10003| `/trojan-grpc` -> 10007| `/xhttp-pkt` -> 10014 |
+| Shadowsocks         | `/ss-ws` -> 10004    | `/ss-grpc` -> 10008    | (so VLESS) |
 
-Os mesmos caminhos tambem respondem em 8443/2087/2096 (TLS, sem HTTP/2: o
-gRPC so no 443). O gRPC precisa de HTTP/2 no vhost e de o include do gRPC vir
-antes do include de WS, senao o regex `/vless` casa com `/vless-grpc`.
+Os mesmos caminhos WS e gRPC tambem respondem em 8443/2087/2096 (TLS, sem
+HTTP/2: o gRPC so no 443). O gRPC precisa de HTTP/2 no vhost e de o include do
+gRPC vir antes do include de WS, senao o regex `/vless` casa com `/vless-grpc`.
+
+#### XHTTP: o transporte que substitui WS e gRPC
+
+O Xray marca WebSocket e gRPC como *deprecated* e o substituto oficial dos dois
+e o XHTTP. Nao e protocolo novo: continua VLESS (ou VMess, Trojan) por baixo; o
+que muda e o transporte. Tres modos, testados os tres em producao:
+
+| Modo | Como trafega | Quando usar |
+|------|--------------|-------------|
+| `stream-one` | um unico par POST/GET, bidirecional | padrao; abre mais rapido |
+| `stream-up` | POST longo de subida + GET longo de descida | menos overhead que packet-up |
+| `packet-up` | pacotes por POST, descida por GET longo | mais discreto, cada pedaco e requisicao normal |
+
+Duas coisas que o XHTTP **nao** tem, comparado ao WebSocket:
+
+- **Nao faz upgrade.** E HTTP normal (POST e GET no mesmo path). No nginx isso
+  significa **nao** usar `proxy_set_header Upgrade`. Precisa de
+  `proxy_request_buffering off` e `proxy_buffering off`, senao o nginx segura o
+  corpo da requisicao e o tunel trava sem erro claro.
+- **Precisa de HTTP/2 no vhost** para o gRPC, e o XHTTP se beneficia do mesmo
+  `listen 443 ssl http2`.
+
+Sobre TLS: o XHTTP roda sobre TLS como qualquer site (`security: tls`, com
+`serverName` batendo com o SAN do certificado). Com `alpn: h3` ele vai sobre
+QUIC/UDP, onde o TLS e obrigatorio por definicao. Os dois modos foram testados:
+9 de 9 combinacoes funcionando.
 
 ### SlowDNS & UDP
 
