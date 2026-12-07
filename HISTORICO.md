@@ -41,7 +41,10 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 21. **Porta 143 em Python puro** — `media/ws143.py` substitui a cadeia
     `muxws -> nginx:10016 -> ws(Go):10015 -> dropbear` por um salto unico
     `ws143.py:143 -> dropbear:109`. Aceita WebSocket, SSH cru, CONNECT e
-    navegador na mesma porta. O `muxws` fica so com 8080/8880/2082.
+    navegador na mesma porta.
+22. **Porta 8080 no mesmo proxy** — a 8080 usa o mesmo `ws143.py`, com a porta
+    vinda de `WS_PORT` (unit `ws8080`). Saiu do `muxws`, que fica so com
+    8880 e 2082. Antes a 8080 era `muxws -> nginx:10080 -> ws(Go) -> dropbear`.
 
 ---
 
@@ -132,12 +135,13 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | 22, 2222, 2223 | OpenSSH | direto |
 | 109 | Dropbear | direto (backend de tudo) |
 | 143 | WS Proxy Python (`ws143.py`) | SSH over WS / CONNECT / SSH cru -> dropbear 109 |
+| 8080 | WS Proxy Python (`ws143.py`) | SSH over WS / CONNECT / SSH cru -> dropbear 109 |
 | 443 | SSLH | ssh→109, tls→8443, resto→80 |
 | 8443 | HAProxy | Xray TLS (WS/gRPC) |
 | 444 | Stunnel4 | TLS → Dropbear 109 |
 | 80, 8880 | Python WS Proxy | WS → Dropbear 109 |
 | 3128 | Squid | proxy HTTP |
-| 8080, 7443 | NoobzVPN | OpenConnect |
+| 8082, 7443 | NoobzVPN | OpenConnect |
 | 1194, 2200 | OpenVPN | TCP/UDP |
 | 5300 UDP | SlowDNS (dnstt) | → Dropbear 109 |
 | 53 UDP | UDP Custom | redirect → 5300 |
@@ -168,8 +172,9 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | `setup.sh` | Instalador original |
 | `media/config.json` | Xray (UUIDs reais + marcadores `#vless`/`#vmess`/... para o menu) |
 | `media/ws-proxy.py` | Python WS proxy (formato faizalsalato, portas 80/8880) |
-| `media/ws143.py` | Proxy Python da porta 143 -> dropbear 109 (WS + CONNECT + SSH cru) |
-| `media/ws143.service` | Unit do `ws143` |
+| `media/ws143.py` | Proxy Python das portas 143 e 8080 -> dropbear 109 (WS + CONNECT + SSH cru) |
+| `media/ws143.service` | Unit do `ws143` (porta 143) |
+| `media/ws8080.service` | Unit do `ws8080` (porta 8080, mesmo script via `WS_PORT`) |
 | `media/stunnel.conf` | Stunnel 444 |
 | `media/squid.conf` | Squid 3128 |
 | `sslh-default` | SSLH config |

@@ -38,7 +38,7 @@ Leia ate o final antes de realizar a instalacao!
 | WS Proxy (SSH over WS, faizalsalato) | 143 (TCP) -> Dropbear 109 (Python puro) |
 | Stunnel4 (TLS -> SSH)          | 444 (TCP)                              |
 | Squid Proxy (HTTP)             | 3128 (TCP)                             |
-| NoobzVPN (TCP std)             | 8080 (TCP)                             |
+| NoobzVPN (TCP std)             | 8082 (TCP)                             |
 | NoobzVPN (TCP SSL)             | 7443 (TCP)                             |
 | OpenVPN TCP                    | 1194 (TCP)                             |
 | OpenVPN UDP                    | 2200 (UDP)                             |
@@ -49,18 +49,20 @@ Leia ate o final antes de realizar a instalacao!
 | Nome do Servico                   | Porta / Protocolo                        |
 |--------------------------------|----------------------------------------|
 | WS Proxy Python (`ws143.py`)   | 143 (TCP) -> Dropbear 109              |
+| WS Proxy Python (`ws143.py`)   | 8080 (TCP) -> Dropbear 109             |
 | WS Proxy Python                | 80 (TCP)                               |
 | WS Proxy Python                | 8880 (TCP)                             |
 
-A 143 e o `media/ws143.py`, Python puro, um salto so ate o dropbear:
+A 143 e a 8080 sao o `media/ws143.py`, Python puro, um salto so ate o dropbear:
 
 ```
-cliente -> ws143.py:143 -> dropbear:109
+cliente -> ws143.py:143  -> dropbear:109
+cliente -> ws143.py:8080 -> dropbear:109
 ```
 
-Antes eram tres saltos (`muxws` -> nginx:10016 -> binario Go `ws`:10015 -> dropbear),
-o que fazia a 143 depender do binario Go e do nginx. O `ws143.py` aceita quatro
-tipos de cliente na mesma porta:
+Antes eram tres saltos (`muxws` -> nginx:10016/10080 -> binario Go `ws`:10015 ->
+dropbear), o que fazia as duas portas dependerem do binario Go e do nginx. O
+`ws143.py` aceita quatro tipos de cliente na mesma porta:
 
 | Cliente | Resposta |
 |---|---|
@@ -69,8 +71,11 @@ tipos de cliente na mesma porta:
 | `CONNECT` (modo proxy HTTP) | `200 Connection established` |
 | navegador (`Accept: text/html`) | serve `/var/www/html/index.html` |
 
-O `muxws` continua cuidando de 8080, 8880 e 2082 (esses ainda passam pelo nginx
-no loopback). Servico: `systemctl status ws143`.
+O mesmo arquivo serve as duas portas: a unit passa a porta em `WS_PORT`.
+Servicos: `systemctl status ws143` (143) e `systemctl status ws8080` (8080).
+
+O `muxws` continua cuidando de 8880 e 2082 (esses ainda passam pelo nginx no
+loopback).
 
 ### Xray Core (via WS/WSS/gRPC)
 
