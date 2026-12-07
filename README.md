@@ -49,20 +49,19 @@ Leia ate o final antes de realizar a instalacao!
 | Nome do Servico                   | Porta / Protocolo                        |
 |--------------------------------|----------------------------------------|
 | WS Proxy Python (`ws143.py`)   | 143 (TCP) -> Dropbear 109              |
-| WS Proxy Python (`ws143.py`)   | 8080 (TCP) -> Dropbear 109             |
+| WS Proxy Go (`ws`)             | 8080 (TCP) -> 10015 -> Dropbear 109    |
 | WS Proxy Python                | 80 (TCP)                               |
 | WS Proxy Python                | 8880 (TCP)                             |
 
-A 143 e a 8080 sao o `media/ws143.py`, Python puro, um salto so ate o dropbear:
+A 143 e o `media/ws143.py`, Python puro, um salto so ate o dropbear:
 
 ```
-cliente -> ws143.py:143  -> dropbear:109
-cliente -> ws143.py:8080 -> dropbear:109
+cliente -> ws143.py:143 -> dropbear:109
 ```
 
-Antes eram tres saltos (`muxws` -> nginx:10016/10080 -> binario Go `ws`:10015 ->
-dropbear), o que fazia as duas portas dependerem do binario Go e do nginx. O
-`ws143.py` aceita quatro tipos de cliente na mesma porta:
+Antes eram tres saltos (`muxws` -> nginx:10016 -> binario Go `ws`:10015 -> dropbear),
+o que fazia a 143 depender do binario Go e do nginx. O `ws143.py` aceita quatro
+tipos de cliente na mesma porta:
 
 | Cliente | Resposta |
 |---|---|
@@ -71,8 +70,19 @@ dropbear), o que fazia as duas portas dependerem do binario Go e do nginx. O
 | `CONNECT` (modo proxy HTTP) | `200 Connection established` |
 | navegador (`Accept: text/html`) | serve `/var/www/html/index.html` |
 
-O mesmo arquivo serve as duas portas: a unit passa a porta em `WS_PORT`.
-Servicos: `systemctl status ws143` (143) e `systemctl status ws8080` (8080).
+Servico: `systemctl status ws143`.
+
+A 8080 e o **mesmo servico da 10015**: o binario Go `/usr/bin/ws`. Ele so abre
+10012 e 10015 (as portas estao hardcoded no binario, ele ignora o `listen_port`
+do `tun.conf`), entao a 8080 e um `REDIRECT` do kernel para a 10015:
+
+```
+cliente -> 8080 (iptables REDIRECT) -> 10015 (ws Go) -> dropbear:109
+```
+
+Mesmo processo, mesmo comportamento da 10015: responde `101 Switching Protocols`
+para qualquer coisa que chegue. Regras em `/etc/iptables/rules.v4` (PREROUTING e
+OUTPUT), persistidas pelo `netfilter-persistent`.
 
 O `muxws` continua cuidando de 8880 e 2082 (esses ainda passam pelo nginx no
 loopback).

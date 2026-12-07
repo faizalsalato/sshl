@@ -1,32 +1,30 @@
 #!/usr/bin/env python3
-"""Proxy WebSocket em Python puro (formato faizalsalato).
-
-Serve qualquer porta: o numero vem de WS_PORT (ou WS143_PORT, por
-compatibilidade com a unit antiga), com 143 como padrao.
+"""Proxy WebSocket em Python puro na porta 143 (formato faizalsalato).
 
 O cliente manda um GET HTTP normal, o proxy responde 101 Switching Protocols
 e a partir dai os bytes passam crus para o dropbear.
 
 Cadeia antiga (3 saltos, dependia do binario Go /usr/bin/ws):
-    cliente -> muxws:8080 -> nginx:10080 -> ws(Go):10015 -> dropbear:109
+    cliente -> muxws:143 -> nginx:10016 -> ws(Go):10015 -> dropbear:109
 
 Cadeia nova (1 salto, so Python):
-    cliente -> wsproxy:8080 ---------------------------> dropbear:109
+    cliente -> ws143:143 -----------------------------> dropbear:109
 
-Aceita quatro tipos de cliente na mesma porta:
+A 143 aceita quatro tipos de cliente:
   - WebSocket / HTTP Injector / HTTP Custom -> 101 Switching Protocols
   - SSH puro (banner "SSH-...")             -> repassa cru
   - CONNECT (modo proxy HTTP)               -> 200 Connection established
   - navegador (Accept: text/html)           -> serve o painel
+
+A 8080 nao usa este script: ela e um REDIRECT do iptables para a 10015, que e
+o binario Go /usr/bin/ws (o mesmo servico da 10015).
 """
 import os
 import socket
 import sys
 import threading
 
-LISTEN_PORT = int(
-    os.environ.get("WS_PORT") or os.environ.get("WS143_PORT") or "143"
-)
+LISTEN_PORT = int(os.environ.get("WS143_PORT", "143"))
 SSH_BACKEND = ("127.0.0.1", 109)
 DEFAULT_HOST = "127.0.0.1:109"
 BUFLEN = 65536

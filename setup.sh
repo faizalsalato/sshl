@@ -1316,12 +1316,12 @@ function ins_muxws(){
 
     fetch_file "media/muxws.service" "/etc/systemd/system/muxws.service"
 
-    # A 143 e a 8080 tem proxy proprio em Python puro (ws143.py), sem nginx
-    # no meio. O muxws cuida so de 8880 e 2082.
+    # A 143 tem proxy proprio em Python puro (ws143.py), sem nginx no meio.
+    # O muxws cuida so de 8880 e 2082. A 8080 usa o binario Go /usr/bin/ws,
+    # o mesmo servico da 10015 (ver o REDIRECT mais abaixo).
     fetch_file "media/ws143.py" "/usr/local/bin/ws143.py"
     chmod +x /usr/local/bin/ws143.py
     fetch_file "media/ws143.service" "/etc/systemd/system/ws143.service"
-    fetch_file "media/ws8080.service" "/etc/systemd/system/ws8080.service"
 
     # O nginx deixa de escutar as portas publicas e passa a escutar so no
     # loopback, uma porta por publica. Quem recebe de fora e o mux.
@@ -1343,6 +1343,31 @@ function ins_muxws(){
             iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
     done
 
+    # A 8080 e o mesmo servico da 10015: o binario Go /usr/bin/ws so abre
+    # 10012 e 10015 (as portas estao hardcoded no binario, ele ignora o
+    # listen_port do tun.conf). Entao a 8080 e um REDIRECT do kernel para a
+    # 10015. Mesmo processo, mesmo comportamento.
+    while iptables -t nat -C PREROUTING -p tcp --dport 8080 \
+        -j REDIRECT --to-ports 10015 2>/dev/null; do
+        iptables -t nat -D PREROUTING -p tcp --dport 8080 \
+            -j REDIRECT --to-ports 10015
+    done
+    while iptables -t nat -C OUTPUT -p tcp --dport 8080 \
+        -j REDIRECT --to-ports 10015 2>/dev/null; do
+        iptables -t nat -D OUTPUT -p tcp --dport 8080 \
+            -j REDIRECT --to-ports 10015
+    done
+    iptables -t nat -A PREROUTING -p tcp --dport 8080 \
+        -j REDIRECT --to-ports 10015
+    iptables -t nat -A OUTPUT -p tcp --dport 8080 \
+        -j REDIRECT --to-ports 10015
+    echo "    redirect 8080 -> 10015/tcp: ativo (mesmo servico ws Go)"
+
+    # O ws8080 (Python) existiu por um tempo e nao e mais usado.
+    systemctl stop ws8080 >/dev/null 2>&1 || true
+    systemctl disable ws8080 >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/ws8080.service
+
     # O mux143 antigo segurava a 143. O ws143 cuida dela agora.
     systemctl stop mux143 >/dev/null 2>&1 || true
     systemctl disable mux143 >/dev/null 2>&1 || true
@@ -1354,14 +1379,11 @@ function ins_muxws(){
     systemctl restart muxws >/dev/null 2>&1 || true
     systemctl enable ws143 >/dev/null 2>&1 || true
     systemctl restart ws143 >/dev/null 2>&1 || true
-    systemctl enable ws8080 >/dev/null 2>&1 || true
-    systemctl restart ws8080 >/dev/null 2>&1 || true
 
-    if systemctl is-active --quiet muxws && systemctl is-active --quiet ws143 \
-        && systemctl is-active --quiet ws8080; then
-        print_success "ws143 na 143 e ws8080 na 8080 (Python puro); muxws em 8880 e 2082"
+    if systemctl is-active --quiet muxws && systemctl is-active --quiet ws143; then
+        print_success "ws143 na 143 (Python puro); 8080 -> 10015; muxws em 8880 e 2082"
     else
-        print_error "muxws, ws143 ou ws8080 nao subiu"
+        print_error "muxws ou ws143 nao subiu"
         return 1
     fi
     return 0
@@ -1748,7 +1770,7 @@ secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
 echo -e "${green} Script instalado com sucesso"
 echo "Resumo dos servicos:"
-for svc in ssh dropbear muxws ws143 ws8080 stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
+for svc in ssh dropbear muxws ws143 stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done
