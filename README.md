@@ -100,6 +100,41 @@ cliente -> nginx stream:8081 -> openvpn:1194
 Antes ela apontava para a 10012 (o `ws` Go), que fazia um segundo handshake WS e
 injetava outro header HTTP dentro do tunel.
 
+### Limite de IPs simultaneos (limit-ip)
+
+Limita quantos IPs distintos cada usuario pode usar ao mesmo tempo. Roda como
+job agendado por timer, uma vez por minuto, para cada protocolo:
+
+| Unit | Protocolo | Marcador no `config.json` |
+|------|-----------|---------------------------|
+| `limit-ip-vmess.timer` | vmess | `###` |
+| `limit-ip-vless.timer` | vless | `#&` |
+| `limit-ip-trojan.timer` | trojan | `#!` |
+
+O limite de cada usuario fica em `/etc/kyt/limit/<protocolo>/ip/<usuario>` (um
+numero inteiro). Se o usuario abrir mais IPs distintos que o limite, ele e
+removido do `config.json`, do `.db` e o arquivo de limite e apagado.
+
+O log de execucao fica em `/var/log/limit-ip.log`.
+
+Duas coisas que **nao** se deve fazer aqui, porque ja quebraram antes:
+
+- **Nao** colocar `Restart=always` no service. O script e um job que termina
+  com `exit 0`; com `Restart=always` o systemd reexecuta em loop ate
+  `start-limit-hit`. Use `Type=oneshot` + timer.
+- **Nao** truncar `/var/log/xray/access.log` por cron. O script le esse log
+  para contar os IPs; truncar a cada minuto deixa o arquivo em 0 bytes e o
+  limite nunca detecta nada. A rotacao e do `logrotate`
+  (`/etc/logrotate.d/xray`, diario, 7 copias, `copytruncate`).
+
+O parser le o IP do **campo 4** da linha do access log, localizando o usuario
+pelo token `email:`:
+
+```
+2026/12/07 15:02:53.024808 from 127.0.0.1:42324 accepted tcp:dest:443 [direct] email: plughin
+                                   ^campo 4
+```
+
 ### Xray Core (via WS/WSS/gRPC)
 
 | Protocolo                      | Caminho / Portas                          |

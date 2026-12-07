@@ -1,0 +1,11 @@
+[Unit]
+Description=Timer Limit IP vless
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=limit-ip-vless.service
+
+[Install]
+WantedBy=timers.target

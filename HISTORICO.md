@@ -62,6 +62,13 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
     (`CN=ChangeMe`) enquanto o servidor ja usava a PKI nova (`CN=vpn-ca`).
     Emitido `vpn-server-2026` (10 anos) na easy-rsa, trocado em
     `server-tcp`/`server-udp`, e a CA dos tres `.ovpn` alinhada com `vpn-ca`.
+25. **`trip`/`vlip`/`vmip` (limite de IP) consertados** — os tres estavam em
+    `start-limit-hit`. Eram tres defeitos somados: `Restart=always` num script
+    que sai com `exit 0` (loop de 1s), `cut -f 3` pegando a palavra `from` em
+    vez do IP (campo 4), e o proprio script truncando o `access.log` que
+    precisava ler. Reescrito como job `oneshot` com timer de 1 min
+    (`limit-ip-{vmess,vless,trojan}`), parser por `awk`, log preservado e
+    rotacionado por `logrotate`. Detalhes na correcao critica 10.
 
 ---
 
@@ -143,6 +150,44 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
   Sem esse NS record, o `dnstt-client` externo não consegue resolver o
   servidor via DNS.
 
+### 10. `trip`/`vlip`/`vmip` em restart loop (`start-limit-hit`)
+- **Causa (três defeitos somados):**
+  1. **`Restart=always` num job.** O `/usr/bin/limit-ip` é um script que
+     termina com `exit 0`. Com `Restart=always`, o systemd reexecutava assim
+     que ele saía. O journal mostrava `Deactivated successfully` seguido de
+     `Scheduled restart job` a cada ~1 segundo, até `start-limit-hit`.
+  2. **Campo errado no `cut`.** O script fazia
+     `cut -d " " -f 3` para achar o IP de origem, mas o campo 3 da linha do
+     `access.log` é a palavra `from`. O IP está no **campo 4**:
+     ```
+     2026/12/07 15:02:53.024808 from 127.0.0.1:42324 accepted tcp:dest:443 [direct] email: plughin
+     ```
+     Consequência: `sort | uniq` sempre devolvia 1 (a string `from`), então o
+     limite de IP **nunca** era detectado. E com `iplimit=0` a condição
+     `1 > 0` era verdadeira, removendo o usuário.
+  3. **`echo -n > /var/log/xray/access.log`** dentro do script, somado ao
+     `cron.d/log.xray` (`*/1 * * * * echo -n > access.log`). O log de
+     auditoria do xray era truncado a cada minuto e ficava permanentemente
+     em 0 bytes — o script apagava a própria evidência que precisava ler.
+- **Solução:** reescrito `media/limit-ip`:
+  - `awk` localiza o e-mail pelo token `email:` (não por posição fixa) e lê o
+    IP do campo 4, removendo `tcp:`/`udp:` e a porta.
+  - O log é **lido**, nunca escrito. Rotação passou a ser do `logrotate`
+    (`/etc/logrotate.d/xray`, diário, 7 cópias, `copytruncate`).
+  - Limite `0` ou não numérico é ignorado (não remove mais ninguém).
+  - Antes de reiniciar o xray, valida com `xray -test`; se o config não
+    validar, restaura o backup sozinho.
+  - Units novos `limit-ip-{vmess,vless,trojan}.service` com `Type=oneshot`
+    (sem `Restart`), agendados por `limit-ip-*.timer` (1 min). Os units
+    `trip`/`vlip`/`vmip` foram removidos.
+  - A remoção do cliente do `config.json` é feita por
+    `/usr/local/sbin/limit-ip-rm`, que trabalha por linha (o config tem
+    marcadores `#&`/`###`/`#!` e não é JSON puro).
+- **Validado:** parser devolve 2 IPs onde o método antigo devolvia 1; remoção
+  testada nos três protocolos com `xray -test` = `Configuration OK`; log
+  preservado após o ciclo; 4 execuções por timer em 3 min, 0 falhas, 0
+  restarts.
+
 ---
 
 ## 📊 Arquitetura Final (portas e serviços)
@@ -193,6 +238,9 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | `media/ws143.py` | Proxy Python da porta 143 -> dropbear 109 (WS + CONNECT + SSH cru) |
 | `media/ws143.service` | Unit do `ws143` (porta 143) |
 | `media/nginx-stream-ovpn.conf` | Stream do nginx: 8081 -> 1194 (OpenVPN TCP puro) |
+| `media/limit-ip` | Job de limite de IPs simultaneos (vmess/vless/trojan) |
+| `media/limit-ip-rm` | Remove um cliente do `config.json` do xray pelos marcadores do painel |
+| `media/limit-ip-*.service` / `.timer` | Units `oneshot` + timer de 1 min (substituem `trip`/`vlip`/`vmip`) |
 | `media/stunnel.conf` | Stunnel 444 |
 | `media/squid.conf` | Squid 3128 |
 | `sslh-default` | SSLH config |

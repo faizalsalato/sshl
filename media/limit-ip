@@ -1,99 +1,119 @@
 #!/bin/bash
+# limit-ip — limite de IPs simultaneos por usuario (vmess / vless / trojan)
+#
+# Chamado por timer systemd. E um job, nao um daemon: nunca use
+# Restart=always neste servico (era o que causava o loop de restart).
+#
+# Formato real da linha do access.log do xray:
+#   2026/12/07 15:02:53.024808 from 127.0.0.1:42324 accepted tcp:dest:443 [direct] email: plughin
+# O IP de origem esta no campo 4. O campo 3 e a palavra "from" — era esse o
+# bug do script antigo: ele fazia `cut -d " " -f 3`, entao contava a palavra
+# "from" como se fosse um IP. Resultado: nunca detectava multi-login (sempre
+# contava 1) e, com limite 0, apagava todo mundo.
+#
+# O script antigo tambem fazia `echo -n > access.log` a cada execucao, o que
+# truncava o log de auditoria do xray a cada minuto. Aqui o log e lido, nunca
+# escrito.
 
-function send_log(){
-TEXT="
-<code>────────────────────</code>
-<b>⚠️ NOTIFICATIONS MULTI LOGIN ⚠️</b>
-<code>────────────────────</code>
-<code>Username  : </code><code>$user</code>
-<code>Limit Ip    : </code><code>$iplimit</code>
-<code>────────────────────</code>
-"
-}
-function vmip(){
-#LIMITVMESSIP
-echo -n > /var/log/xray/access.log
-sleep 1
-data=( `ls /etc/kyt/limit/vmess/ip`);
-#dancok
-    for user in "${data[@]}"
-    do
-        iplimit=$(cat /etc/kyt/limit/vmess/ip/$user)
-        ehh=$(cat /var/log/xray/access.log | grep "$user" | cut -d " " -f 3 | sed 's/tcp://g' | cut -d ":" -f 1 | sort | uniq);
-        cekcek=$(echo -e "$ehh" | wc -l);
-        if [[ $cekcek -gt $iplimit ]]; then
-            exp=$(grep -w "^### $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
-                  sed -i "/^### $user $exp/,/^},{/d" /etc/xray/config.json
-                  sed -i "/^### $user $exp/d" /etc/vmess/.vmess.db
-                  systemctl restart xray >> /dev/null 2>&1
-                  jum2=$(cat /tmp/ipvmess.txt | wc -l)
-                  rm -rf /etc/kyt/limit/vmess/ip/$user
-                  send_log
-                else
-            echo ""
-        fi
-        sleep 0.1
-    done
-}
-function vlip(){
-#LIMITVLESSIP
-echo -n > /var/log/xray/access.log
-sleep 1
-data=( `ls /etc/kyt/limit/vless/ip`);
-#ASU
-    for user in "${data[@]}"
-    do
-        iplimit=$(cat /etc/kyt/limit/vless/ip/$user)
-        ehh=$(cat /var/log/xray/access.log | grep "$user" | cut -d " " -f 3 | sed 's/tcp://g' | cut -d ":" -f 1 | sort | uniq);
-        cekcek=$(echo -e "$ehh" | wc -l);
-        if [[ $cekcek -gt $iplimit ]]; then
-            exp=$(grep -w "^#& $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
-                  sed -i "/^#& $user $exp/,/^},{/d" /etc/xray/config.json
-                  sed -i "/^### $user $exp/d" /etc/vless/.vless.db
-                  systemctl restart xray >> /dev/null 2>&1
-                  jum2=$(cat /tmp/ipvless.txt | wc -l)
-                  rm -rf /etc/kyt/limit/vless/ip/$user
-                  send_log
-                else
-            echo ""
-        fi
-        sleep 0.1
-    done
-}
-function trip(){
-#LIMITIPTROJAN
-echo -n > /var/log/xray/access.log
-sleep 1
-data=( `ls /etc/kyt/limit/trojan/ip`);
-#ASU
-    for user in "${data[@]}"
-    do
-        iplimit=$(cat /etc/kyt/limit/trojan/ip/$user)
-        ehh=$(cat /var/log/xray/access.log | grep "$user" | cut -d " " -f 3 | sed 's/tcp://g' | cut -d ":" -f 1 | sort | uniq);
-        cekcek=$(echo -e "$ehh" | wc -l);
-        if [[ $cekcek -gt $iplimit ]]; then
-            exp=$(grep -w "^#! $user" "/etc/xray/config.json" | cut -d ' ' -f 3 | sort | uniq)
-                  sed -i "/^#! $user $exp/,/^},{/d" /etc/xray/config.json
-                  sed -i "/^### $user $exp/d" /etc/trojan/.trojan.db
-                  systemctl restart xray >> /dev/null 2>&1
-                  jum2=$(cat /tmp/iptrojan.txt | wc -l)
-                  rm -rf /etc/kyt/limit/trojan/ip/$user
-                  send_log
-                else
-            echo ""
-        fi
-        sleep 0.1
-    done
+set -u
+
+LOG=/var/log/xray/access.log
+CONF=/etc/xray/config.json
+XRAY=/usr/local/bin/xray
+STATE=/var/log/limit-ip.log
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$STATE"; }
+
+proto=${1:-}
+case "$proto" in
+    vmess | vless | trojan) ;;
+    *)
+        echo "uso: $0 {vmess|vless|trojan}" >&2
+        exit 2
+        ;;
+esac
+
+case "$proto" in
+    vmess) marker='###' ;;
+    vless) marker='#&' ;;
+    trojan) marker='#!' ;;
+esac
+
+DIR=/etc/kyt/limit/$proto/ip
+[ -d "$DIR" ] || exit 0
+
+# nenhum usuario com limite configurado: sai sem tocar em nada
+shopt -s nullglob
+usuarios=("$DIR"/*)
+shopt -u nullglob
+[ ${#usuarios[@]} -gt 0 ] || exit 0
+
+# --- snapshot do log (le, nunca trunca) ---
+SNAP=$(mktemp) || exit 1
+trap 'rm -f "$SNAP"' EXIT
+cat "$LOG" >"$SNAP" 2>/dev/null || true
+
+# --- IPs unicos de um usuario ---
+ips_de() {
+    awk -v u="$1" '
+        {
+            email = ""
+            for (i = NF; i > 0; i--) if ($i == "email:") { email = $(i+1); break }
+            if (email != u) next
+            ip = $4
+            sub(/^(tcp|udp):/, "", ip)
+            sub(/:[0-9]+$/, "", ip)
+            if (ip != "") print ip
+        }
+    ' "$SNAP" | sort -u
 }
 
-if [[ ${1} == "vmip" ]]; then
-vmip
-elif [[ ${1} == "vlip" ]]; then
-vlip
-elif [[ ${1} == "trip" ]]; then
-trip
+remover() {
+    cp -a "$CONF" "$CONF.limitip.bak" 2>/dev/null || return 1
+    if ! python3 /usr/local/sbin/limit-ip-rm "$CONF" "$marker" "$1"; then
+        log "  $proto/$1: marcador nao encontrado, nada removido"
+        cp -a "$CONF.limitip.bak" "$CONF" 2>/dev/null
+        return 1
+    fi
+    # rede de seguranca: se o config nao validar, volta o backup
+    if ! "$XRAY" -test -config "$CONF" >/dev/null 2>&1; then
+        log "  $proto/$1: config invalido apos remover, revertendo"
+        cp -a "$CONF.limitip.bak" "$CONF" 2>/dev/null
+        return 1
+    fi
+    sed -i "/^& $1 /d" "/etc/$proto/.$proto.db" 2>/dev/null || true
+    rm -rf "${DIR:?}/$1"
+    return 0
+}
+
+mudou=0
+for f in "${usuarios[@]}"; do
+    user=$(basename "$f")
+    limite=$(cat "$f" 2>/dev/null)
+
+    case "$limite" in
+        '' | *[!0-9]*)
+            log "$proto/$user: limite invalido ('$limite'), ignorado"
+            continue
+            ;;
+    esac
+    if [ "$limite" -le 0 ]; then
+        log "$proto/$user: limite 0, ignorado (nao removo por limite 0)"
+        continue
+    fi
+
+    n=$(ips_de "$user" | wc -l)
+    if [ "$n" -gt "$limite" ]; then
+        log "$proto/$user: $n IPs distintos > limite $limite, removendo"
+        if remover "$user"; then
+            mudou=1
+            log "$proto/$user: removido"
+        fi
+    fi
+done
+
+if [ "$mudou" -eq 1 ]; then
+    systemctl restart xray >>/dev/null 2>&1 || log "ERRO ao reiniciar o xray"
 fi
 
-
-
-
+exit 0

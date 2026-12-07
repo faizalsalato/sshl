@@ -1,0 +1,12 @@
+[Unit]
+Description=Limit IP trojan (job, roda pelo timer)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/limit-ip trojan
+# NAO usar Restart=always: o script sai com 0 quando termina, e o systemd
+# reexecutava em loop (start-limit-hit). Quem agenda e o timer.
+
+[Install]
+WantedBy=multi-user.target

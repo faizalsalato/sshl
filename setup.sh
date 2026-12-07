@@ -1645,18 +1645,40 @@ cat >/etc/cron.d/xp_all <<-END
 		PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 		0 1 * * * root /usr/local/sbin/backup
 	END
-    cat >/etc/cron.d/limit_ip <<-END
-		SHELL=/bin/sh
-		PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-		*/2 * * * * root /usr/local/sbin/limit-ip
-	END
-    cat >/etc/cron.d/limit_ip2 <<-END
-		SHELL=/bin/sh
-		PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-		*/2 * * * * root /usr/bin/limit-ip
-	END
+    # --- limit-ip: limite de IPs simultaneos por usuario ---
+    # E um job agendado por timer systemd, nao um daemon. Os units antigos
+    # (trip/vlip/vmip) usavam Restart=always num script que termina com
+    # exit 0, o que gerava restart em loop ate dar start-limit-hit.
+    fetch_file "media/limit-ip" "/usr/bin/limit-ip" >/dev/null 2>&1
+    fetch_file "media/limit-ip-rm" "/usr/local/sbin/limit-ip-rm" >/dev/null 2>&1
+    chmod +x /usr/bin/limit-ip /usr/local/sbin/limit-ip-rm 2>/dev/null
+    for _p in vmess vless trojan; do
+        fetch_file "media/limit-ip-${_p}.service" "/etc/systemd/system/limit-ip-${_p}.service" >/dev/null 2>&1
+        fetch_file "media/limit-ip-${_p}.timer" "/etc/systemd/system/limit-ip-${_p}.timer" >/dev/null 2>&1
+        systemctl enable --now "limit-ip-${_p}.timer" >/dev/null 2>&1
+    done
+    systemctl daemon-reload >/dev/null 2>&1
+    # remove os units antigos, se existirem
+    for _u in trip vlip vmip; do
+        systemctl disable --now "${_u}.timer" "${_u}.service" >/dev/null 2>&1
+        rm -f "/etc/systemd/system/${_u}.service" "/etc/systemd/system/${_u}.timer"
+    done
+    systemctl daemon-reload >/dev/null 2>&1
+
     echo "*/1 * * * * root echo -n > /var/log/nginx/access.log" >/etc/cron.d/log.nginx
-    echo "*/1 * * * * root echo -n > /var/log/xray/access.log" >>/etc/cron.d/log.xray
+    # o access.log do xray NAO e mais truncado por cron: o limit-ip precisa
+    # dele para contar IPs, e o logrotate cuida da rotacao.
+    cat >/etc/logrotate.d/xray <<-END
+		/var/log/xray/*.log {
+		    daily
+		    rotate 7
+		    missingok
+		    notifempty
+		    compress
+		    delaycompress
+		    copytruncate
+		}
+	END
     service cron restart
     cat >/home/daily_reboot <<-END
 		5

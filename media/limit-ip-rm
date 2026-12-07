@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Remove um cliente do config.json do xray pelo marcador do painel.
+
+O config.json do xray deste servidor nao e JSON puro: os usuarios sao
+separados por marcadores de comentario que o painel usa para achar cada
+cliente. A estrutura real e:
+
+    {"id": "1d1c...", "email": "plughin"
+    #vless
+    #& teersd 2027-01-09
+    },{"id": "acf2...","email": "teersd"
+    #& faizal 2026-12-28
+    },{"id": "34b6...","email": "faizal"
+    #& jone 2026-12-25
+    },{"id": "f015...", "email": "jone"
+    }
+    ]
+
+Repare que o marcador `#& <nome>` vem ANTES do objeto do cliente <nome>, e
+que o `}` que fecha cada objeto esta no inicio da linha do objeto seguinte.
+Por isso a remocao e feita por linha, e nao por parse JSON.
+
+Uso: limit-ip-rm <config.json> <marcador> <usuario>
+
+Sai com 0 se removeu, 1 se nao achou o usuario.
+"""
+import re
+import sys
+
+
+def main(argv):
+    if len(argv) != 4:
+        print(__doc__, file=sys.stderr)
+        return 2
+
+    caminho, marcador, usuario = argv[1], argv[2], argv[3]
+
+    with open(caminho, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        linhas = fh.readlines()
+
+    # 1) acha a linha que abre o objeto do cliente: tem o email dele
+    alvo = None
+    for i, linha in enumerate(linhas):
+        if re.search(r'"email"\s*:\s*"%s"' % re.escape(usuario), linha):
+            alvo = i
+            break
+
+    if alvo is None:
+        return 1
+
+    # 2) acha o marcador do cliente. Pode estar na linha anterior (o caso
+    #    normal) ou na seguinte, dependendo de como o painel escreveu.
+    marc = None
+    for i in (alvo - 1, alvo + 1, alvo - 2):
+        if 0 <= i < len(linhas):
+            partes = linhas[i].split()
+            if len(partes) >= 2 and partes[0] == marcador and partes[1] == usuario:
+                marc = i
+                break
+
+    primeiro = linhas[alvo].lstrip().startswith("{")
+
+    # 3) remove a linha do objeto e a do marcador (de tras pra frente, para
+    #    os indices nao mudarem)
+    for i in sorted({alvo, marc} - {None}, reverse=True):
+        del linhas[i]
+
+    # 4) se o removido era o primeiro da lista, o proximo objeto comeca com
+    #    "},{" e precisa virar "{" (senao sobra virgula no inicio)
+    if primeiro:
+        for i, linha in enumerate(linhas):
+            if linha.lstrip().startswith("},{"):
+                linhas[i] = linha.replace("},{", "{", 1)
+                break
+
+    with open(caminho, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.writelines(linhas)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,11 @@
+[Unit]
+Description=Timer Limit IP vmess
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=limit-ip-vmess.service
+
+[Install]
+WantedBy=timers.target
