@@ -1,0 +1,18 @@
+[Unit]
+Description=WS Proxy Python na porta 143 (SSH over WebSocket + CONNECT + SSH puro)
+Documentation=https://github.com/faizalsalato/sshl
+After=network-online.target dropbear.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /usr/local/bin/ws143.py
+Environment=WS143_PORT=143
+Restart=always
+RestartSec=2
+LimitNOFILE=1000000
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

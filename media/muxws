@@ -23,8 +23,8 @@ import sys
 import threading
 
 # porta publica -> porta do nginx no loopback
+# A 143 saiu daqui: agora e o ws143.py (Python puro, sem nginx no meio).
 PORTAS = {
-    143: 10016,
     8080: 10080,
     8880: 10880,
     2082: 12082,

@@ -35,7 +35,7 @@ Leia ate o final antes de realizar a instalacao!
 | OpenSSH (direct)               | 22, 2222, 2223 (TCP)                   |
 | Dropbear (direct)              | 109 (TCP)                              |
 | SSLH (multiplexador SSH/TLS)   | 443 (TCP) -> SSH 109 / TLS 8443        |
-| WS Proxy (SSH over WS, faizalsalato) | 143 (TCP) -> Dropbear 109           |
+| WS Proxy (SSH over WS, faizalsalato) | 143 (TCP) -> Dropbear 109 (Python puro) |
 | Stunnel4 (TLS -> SSH)          | 444 (TCP)                              |
 | Squid Proxy (HTTP)             | 3128 (TCP)                             |
 | NoobzVPN (TCP std)             | 8080 (TCP)                             |
@@ -48,8 +48,29 @@ Leia ate o final antes de realizar a instalacao!
 
 | Nome do Servico                   | Porta / Protocolo                        |
 |--------------------------------|----------------------------------------|
+| WS Proxy Python (`ws143.py`)   | 143 (TCP) -> Dropbear 109              |
 | WS Proxy Python                | 80 (TCP)                               |
 | WS Proxy Python                | 8880 (TCP)                             |
+
+A 143 e o `media/ws143.py`, Python puro, um salto so ate o dropbear:
+
+```
+cliente -> ws143.py:143 -> dropbear:109
+```
+
+Antes eram tres saltos (`muxws` -> nginx:10016 -> binario Go `ws`:10015 -> dropbear),
+o que fazia a 143 depender do binario Go e do nginx. O `ws143.py` aceita quatro
+tipos de cliente na mesma porta:
+
+| Cliente | Resposta |
+|---|---|
+| WebSocket / HTTP Injector / HTTP Custom | `101 Switching Protocols` |
+| SSH puro (banner `SSH-...`) | repassa cru para o dropbear |
+| `CONNECT` (modo proxy HTTP) | `200 Connection established` |
+| navegador (`Accept: text/html`) | serve `/var/www/html/index.html` |
+
+O `muxws` continua cuidando de 8080, 8880 e 2082 (esses ainda passam pelo nginx
+no loopback). Servico: `systemctl status ws143`.
 
 ### Xray Core (via WS/WSS/gRPC)
 

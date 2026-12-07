@@ -38,6 +38,10 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 18. **SlowDNS** — consertado túnel local (client → 127.0.0.1:5300); documentado NS record para Cloudflare
 19. **OpenVPN UDP 53** — corrigido conflito NAT (removeu redirect 53→5300 do SlowDNS; 53 agora é do OpenVPN)
 20. **OpenVPN ultra-fast** — DCO ativo + BBR + buffers 64MB + sysctl tuning + reneg-sec 0/mssfix 0
+21. **Porta 143 em Python puro** — `media/ws143.py` substitui a cadeia
+    `muxws -> nginx:10016 -> ws(Go):10015 -> dropbear` por um salto unico
+    `ws143.py:143 -> dropbear:109`. Aceita WebSocket, SSH cru, CONNECT e
+    navegador na mesma porta. O `muxws` fica so com 8080/8880/2082.
 
 ---
 
@@ -127,7 +131,7 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 |-------|---------|-------|
 | 22, 2222, 2223 | OpenSSH | direto |
 | 109 | Dropbear | direto (backend de tudo) |
-| 143 | WS Proxy (Python) | SSH over WS → dropbear 109 |
+| 143 | WS Proxy Python (`ws143.py`) | SSH over WS / CONNECT / SSH cru -> dropbear 109 |
 | 443 | SSLH | ssh→109, tls→8443, resto→80 |
 | 8443 | HAProxy | Xray TLS (WS/gRPC) |
 | 444 | Stunnel4 | TLS → Dropbear 109 |
@@ -163,7 +167,9 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | `init.sh` | Script principal (instala tudo + correções) |
 | `setup.sh` | Instalador original |
 | `media/config.json` | Xray (UUIDs reais + marcadores `#vless`/`#vmess`/... para o menu) |
-| `media/ws-proxy.py` | Python WS proxy |
+| `media/ws-proxy.py` | Python WS proxy (formato faizalsalato, portas 80/8880) |
+| `media/ws143.py` | Proxy Python da porta 143 -> dropbear 109 (WS + CONNECT + SSH cru) |
+| `media/ws143.service` | Unit do `ws143` |
 | `media/stunnel.conf` | Stunnel 444 |
 | `media/squid.conf` | Squid 3128 |
 | `sslh-default` | SSLH config |
