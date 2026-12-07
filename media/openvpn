@@ -1,178 +1,359 @@
 #!/bin/bash
-export DEBIAN_FRONTEND=noninteractive
+#===============================================================================
+# OpenVPN unificado — uma instalacao, uma PKI, uma chave tls-crypt
+#
+# Antes existiam DOIS instaladores independentes, cada um com a sua PKI:
+#
+#   media/openvpn              -> descompactava media/vpn.zip
+#                                 PKI velha, CA "CN=ChangeMe" (2021)
+#                                 server-tcp.conf (1194/tcp) e server-udp.conf (2200/udp)
+#                                 sem tls-crypt
+#
+#   install-openvpn-udp53.sh   -> gerava PKI nova, CA "CN=vpn-ca"
+#                                 vpn.conf (53/udp) com tls-crypt
+#
+# Resultado: duas CAs, dois certificados de servidor, duas chaves tls-crypt,
+# configs inconsistentes (cifras, compressao e keepalive diferentes) e, pior,
+# NENHUMA regra de NAT para as tres redes VPN — o tunel subia mas nao passava
+# trafego.
+#
+# Este script substitui os dois. Uma PKI, um certificado de servidor, uma
+# chave tls-crypt, tres listeners gerados do mesmo template:
+#
+#   1194/tcp  -> 10.6.0.0/24
+#   2200/udp  -> 10.7.0.0/24
+#   53/udp    -> 10.66.66.0/24   (DCO, ultra-fast)
+#
+# Autenticacao: login do sistema via PAM (verify-client-cert none +
+# username-as-common-name). O cliente NAO precisa de certificado proprio —
+# so da CA e da chave tls-crypt, que sao as mesmas para todos. Criar um
+# usuario de VPN = criar um usuario do sistema.
+#
+# Uso:  bash media/openvpn
+#===============================================================================
 set +e
+export DEBIAN_FRONTEND=noninteractive
 
-OS="$(uname -m)"
-MYIP="$(wget -qO- ipinfo.io/ip 2>/dev/null || curl -fsSL ipinfo.io/ip 2>/dev/null)"
-domain="$(cat /root/domain 2>/dev/null || cat /etc/xray/domain 2>/dev/null || hostname -f)"
-NET="$(ip -4 route ls | awk '/default/ {print $5; exit}')"
-REPO=""  # Instalacao local, sem GitHub
-SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+PKI=/etc/openvpn/easy-rsa
+SRV=/etc/openvpn/server
+TLSCRYPT=$SRV/tls-crypt.key
+SERVER_CERT_NAME=vpn-server-2026
 
-# Cari direktori root project (parent dari media/)
-if [ -n "${AUTOSCRIPT_ROOT:-}" ]; then
-    PROJECT_ROOT="${AUTOSCRIPT_ROOT}"
-elif [ -d "${SCRIPT_DIR}/../media" ]; then
-    PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-elif [ -f "${SCRIPT_DIR}/vpn.zip" ]; then
-    PROJECT_ROOT="${SCRIPT_DIR}"
-elif [ -d "/usr/local/share/BLAYLOOK/media" ]; then
-    PROJECT_ROOT="/usr/local/share/BLAYLOOK"
-else
-    echo "Diretorio do projeto nao encontrado."
-    exit 1
+PORT_TCP=1194
+PORT_UDP=2200
+PORT_DNS=53
+
+NET_TCP=10.6.0.0
+NET_UDP=10.7.0.0
+NET_DNS=10.66.66.0
+MASK=255.255.255.0
+
+log()  { echo -e "\e[32m[OK]\e[0m $*"; }
+info() { echo -e "\e[36m[..]\e[0m $*"; }
+warn() { echo -e "\e[33m[!!]\e[0m $*"; }
+
+#------------------------------------------------------------------------------
+# 0. Ambiente
+#------------------------------------------------------------------------------
+info "Detectando rede..."
+WAN_IF="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+[ -z "$WAN_IF" ] && WAN_IF="$(ip -4 route ls | awk '/default/ {print $5; exit}')"
+SERVER_IP="$(curl -4 -s --max-time 5 ifconfig.me 2>/dev/null || true)"
+[ -z "$SERVER_IP" ] && SERVER_IP="$(hostname -I | awk '{print $1}')"
+DOMAIN="$(cat /root/domain 2>/dev/null || cat /etc/xray/domain 2>/dev/null || true)"
+HOST="${DOMAIN:-$SERVER_IP}"
+log "IP $SERVER_IP | interface $WAN_IF | host dos clientes: $HOST"
+
+mkdir -p "$SRV" /var/log/openvpn
+
+#------------------------------------------------------------------------------
+# 1. Pacotes
+#------------------------------------------------------------------------------
+info "Instalando pacotes..."
+apt-get update -y -qq >/dev/null 2>&1
+apt-get install -y -qq openvpn easy-rsa iptables iptables-persistent \
+    netfilter-persistent curl zip >/dev/null 2>&1
+# plugin PAM: o caminho varia com a arquitetura
+mkdir -p /usr/lib/openvpn
+for p in /usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so \
+         /usr/lib/aarch64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so \
+         /usr/lib/openvpn/plugins/openvpn-plugin-auth-pam.so; do
+    [ -f "$p" ] && cp -f "$p" /usr/lib/openvpn/openvpn-plugin-auth-pam.so && break
+done
+[ -f /usr/lib/openvpn/openvpn-plugin-auth-pam.so ] \
+    && log "plugin PAM ok" || warn "plugin PAM nao encontrado (login por senha pode falhar)"
+
+modprobe tun >/dev/null 2>&1
+echo "tun" > /etc/modules-load.d/openvpn-tun.conf 2>/dev/null
+
+#------------------------------------------------------------------------------
+# 2. PKI unica
+#------------------------------------------------------------------------------
+# Reaproveita /etc/openvpn/easy-rsa se ja tiver CA. A PKI velha em
+# /etc/openvpn/server/easy-rsa (CN=ChangeMe) e removida: era a origem da
+# confusao de certificados.
+if [ -d /etc/openvpn/server/easy-rsa ]; then
+    if [ -f "$PKI/pki/ca.crt" ]; then
+        BK=/root/_oldpki_$(date +%Y%m%d_%H%M%S)
+        mv /etc/openvpn/server/easy-rsa "$BK" 2>/dev/null \
+            && log "PKI antiga (CN=ChangeMe) movida para $BK"
+    fi
 fi
 
-fetch_file() {
-    local rel="$1"
-    local dst="$2"
-    mkdir -p "$(dirname "$dst")"
-    # Coba dari project root
-    if [ -f "${PROJECT_ROOT}/${rel}" ]; then
-        cp -f "${PROJECT_ROOT}/${rel}" "$dst"
-    elif [ -f "${SCRIPT_DIR}/${rel#media/}" ]; then
-        cp -f "${SCRIPT_DIR}/${rel#media/}" "$dst"
-    elif [ -f "${SCRIPT_DIR}/../${rel}" ]; then
-        cp -f "${SCRIPT_DIR}/../${rel}" "$dst"
-    else
-        wget -q -O "$dst" "${REPO}${rel}" || curl -fsSL "${REPO}${rel}" -o "$dst"
-    fi
-}
-
-ovpn_install() {
-    apt-get update -y >/dev/null 2>&1 || true
-    apt-get install -y openvpn easy-rsa iptables iptables-persistent netfilter-persistent unzip curl wget >/dev/null 2>&1 || true
-    rm -rf /etc/openvpn
+if [ ! -f "$PKI/pki/ca.crt" ]; then
+    info "Gerando PKI nova..."
     mkdir -p /etc/openvpn
-    fetch_file "media/vpn.zip" "/etc/openvpn/vpn.zip"
-    unzip -o -d /etc/openvpn/ /etc/openvpn/vpn.zip >/dev/null 2>&1
-    rm -f /etc/openvpn/vpn.zip
-    chown -R root:root /etc/openvpn/server/easy-rsa/ 2>/dev/null || true
-}
+    [ -d "$PKI" ] || cp -r /usr/share/easy-rsa "$PKI"
+    cd "$PKI" || exit 1
+    ./easyrsa --batch init-pki >/dev/null 2>&1
+    EASYRSA_REQ_CN="vpn-ca" EASYRSA_BATCH=1 ./easyrsa build-ca nopass >/dev/null 2>&1
+    log "CA criada (CN=vpn-ca)"
+else
+    log "PKI existente reaproveitada ($PKI)"
+fi
 
-patch_server_config() {
-    for conf in /etc/openvpn/server/server-tcp.conf /etc/openvpn/server/server-udp.conf; do
-        [ -f "$conf" ] || continue
-        grep -q '^topology subnet' "$conf" || echo 'topology subnet' >> "$conf"
-        grep -q '^allow-compression yes' "$conf" || echo 'allow-compression yes' >> "$conf"
-        grep -q '^push "dhcp-option DNS 1.1.1.1"' "$conf" || echo 'push "dhcp-option DNS 1.1.1.1"' >> "$conf"
-    done
-}
+cd "$PKI" || exit 1
 
-config_easy() {
-    mkdir -p /usr/lib/openvpn/
-    if [ -f /usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so ]; then
-        cp -f /usr/lib/x86_64-linux-gnu/openvpn/plugins/openvpn-plugin-auth-pam.so /usr/lib/openvpn/openvpn-plugin-auth-pam.so
+# certificado do servidor: usa o de 10 anos se existir, senao emite
+if [ ! -f "$PKI/pki/issued/$SERVER_CERT_NAME.crt" ]; then
+    if [ -f "$PKI/pki/issued/vpn-server.crt" ] && \
+       [ "$(openssl x509 -in "$PKI/pki/issued/vpn-server.crt" -noout -enddate 2>/dev/null | cut -d= -f2 | xargs -I{} date -d {} +%Y 2>/dev/null)" -ge 2030 ] 2>/dev/null; then
+        SERVER_CERT_NAME=vpn-server
+        log "usando certificado existente vpn-server"
+    else
+        info "Emitindo certificado do servidor ($SERVER_CERT_NAME)..."
+        EASYRSA_BATCH=1 ./easyrsa build-server-full "$SERVER_CERT_NAME" nopass >/dev/null 2>&1
+        log "certificado $SERVER_CERT_NAME emitido"
     fi
-    if [ -f /etc/default/openvpn ]; then
-        sed -i 's/#AUTOSTART="all"/AUTOSTART="all"/g' /etc/default/openvpn
+fi
+
+[ -f "$PKI/pki/crl.pem" ] || EASYRSA_BATCH=1 ./easyrsa gen-crl >/dev/null 2>&1
+
+#------------------------------------------------------------------------------
+# 3. Certificado e chave do servidor no lugar que as configs esperam
+#------------------------------------------------------------------------------
+cp -f "$PKI/pki/issued/$SERVER_CERT_NAME.crt" "$SRV/server.crt"
+cp -f "$PKI/pki/private/$SERVER_CERT_NAME.key" "$SRV/server.key"
+cp -f "$PKI/pki/ca.crt" "$SRV/ca.crt"
+chmod 600 "$SRV/server.key" "$SRV/ca.crt"
+log "certificado do servidor: $SERVER_CERT_NAME"
+
+#------------------------------------------------------------------------------
+# 4. Chave tls-crypt unica
+#------------------------------------------------------------------------------
+# Uma so chave para os tres listeners e para todos os clientes. Antes havia
+# tc.key (server-tcp/udp) e tls-crypt.key (53), diferentes entre si.
+if [ ! -s "$TLSCRYPT" ]; then
+    info "Gerando chave tls-crypt..."
+    openvpn --genkey tls-crypt "$TLSCRYPT" 2>/dev/null \
+        || openvpn --genkey secret "$TLSCRYPT" 2>/dev/null \
+        || openvpn --genkey --secret "$TLSCRYPT" 2>/dev/null
+    log "tls-crypt gerada"
+else
+    log "tls-crypt existente reaproveitada"
+fi
+# a chave antiga tc.key nao e mais usada
+[ -f "$SRV/tc.key" ] && mv "$SRV/tc.key" "$SRV/tc.key.unused" 2>/dev/null
+
+#------------------------------------------------------------------------------
+# 5. Tres configs, um template
+#------------------------------------------------------------------------------
+write_server_config() {
+    local name="$1" port="$2" proto="$3" net="$4"
+    local conf="$SRV/$name.conf"
+    [ -f "$conf" ] && cp -a "$conf" "$conf.bak.$(date +%s)" 2>/dev/null
+
+    {
+        echo "# gerado por media/openvpn — nao editar a mao"
+        echo "port $port"
+        echo "proto $proto"
+        echo "dev tun"
+        echo "topology subnet"
+        echo "server $net $MASK"
+        echo ""
+        echo "# --- PKI unica e chave tls-crypt unica ---"
+        echo "ca $PKI/pki/ca.crt"
+        echo "cert $SRV/server.crt"
+        echo "key $SRV/server.key"
+        echo "dh none"
+        echo "ecdh-curve prime256v1"
+        echo "tls-crypt $TLSCRYPT"
+        echo ""
+        echo "# --- cifras modernas ---"
+        echo "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
+        echo "auth SHA256"
+        echo ""
+        echo "# --- login por usuario/senha do sistema ---"
+        echo "plugin /usr/lib/openvpn/openvpn-plugin-auth-pam.so login"
+        echo "verify-client-cert none"
+        echo "username-as-common-name"
+        echo "duplicate-cn"
+        echo ""
+        echo "# --- rede ---"
+        echo "push \"redirect-gateway def1 bypass-dhcp\""
+        echo "push \"dhcp-option DNS 1.1.1.1\""
+        echo "push \"dhcp-option DNS 8.8.8.8\""
+        echo "keepalive 10 60"
+        echo "persist-key"
+        echo "persist-tun"
+        echo "ifconfig-pool-persist $SRV/ipp-$name.txt"
+        echo ""
+        echo "# --- desempenho ---"
+        echo "sndbuf 1048576"
+        echo "rcvbuf 1048576"
+        [ "$proto" = "udp" ] && echo "fast-io"
+        [ "$proto" = "udp" ] && echo "explicit-exit-notify 1"
+        echo ""
+        echo "status $SRV/openvpn-$name.log"
+        echo "log-append /var/log/openvpn/$name.log"
+        echo "verb 3"
+        echo ""
+        echo "# clientes antigos com comp-lzo continuam aceitos"
+        echo "allow-compression yes"
+    } > "$conf"
+
+    log "config $name.conf -> $port/$proto ($net)"
+}
+
+info "Escrevendo as tres configuracoes..."
+write_server_config server-tcp "$PORT_TCP" tcp "$NET_TCP"
+write_server_config server-udp "$PORT_UDP" udp "$NET_UDP"
+write_server_config vpn        "$PORT_DNS" udp "$NET_DNS"
+
+#------------------------------------------------------------------------------
+# 6. NAT — a parte que faltava
+#------------------------------------------------------------------------------
+# Sem MASQUERADE para as redes do tunel o cliente conecta e recebe IP, mas
+# nada sai para a internet. Era o estado anterior: as unicas regras eram para
+# 10.8.0.0/24 e 20.8.0.0/24, que nao sao usadas por nenhuma instancia.
+info "Configurando IP forwarding e NAT..."
+echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-openvpn.conf
+sysctl -p /etc/sysctl.d/99-openvpn.conf >/dev/null 2>&1
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
+
+for net in "$NET_TCP/24" "$NET_UDP/24" "$NET_DNS/24"; do
+    iptables -t nat -C POSTROUTING -s "$net" -o "$WAN_IF" -j MASQUERADE 2>/dev/null \
+        || iptables -t nat -A POSTROUTING -s "$net" -o "$WAN_IF" -j MASQUERADE
+    iptables -C FORWARD -s "$net" -j ACCEPT 2>/dev/null \
+        || iptables -A FORWARD -s "$net" -j ACCEPT
+    iptables -C FORWARD -d "$net" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
+        || iptables -A FORWARD -d "$net" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    log "NAT $net -> $WAN_IF"
+done
+
+# portas de entrada
+iptables -C INPUT -p tcp --dport "$PORT_TCP" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp --dport "$PORT_TCP" -j ACCEPT
+iptables -C INPUT -p udp --dport "$PORT_UDP" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p udp --dport "$PORT_UDP" -j ACCEPT
+iptables -C INPUT -p udp --dport "$PORT_DNS" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p udp --dport "$PORT_DNS" -j ACCEPT
+
+netfilter-persistent save >/dev/null 2>&1 || iptables-save > /etc/iptables/rules.v4
+systemctl enable netfilter-persistent >/dev/null 2>&1
+log "regras persistidas em /etc/iptables/rules.v4"
+
+#------------------------------------------------------------------------------
+# 7. Liberar a 53/udp (conflito com udp-custom / systemd-resolved)
+#------------------------------------------------------------------------------
+if systemctl is-active systemd-resolved >/dev/null 2>&1; then
+    mkdir -p /etc/systemd/resolved.conf.d
+    printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/99-no-stub.conf
+    systemctl restart systemd-resolved >/dev/null 2>&1
+fi
+# So mexe no udp-custom se ele REALMENTE estiver segurando a 53. Ele normalmente
+# escuta na 36712 (SSH-over-UDP) e nao tem nada a ver com o OpenVPN — desligar
+# sem necessidade derruba o SSH-over-UDP dos clientes.
+if systemctl is-active --quiet udp-custom 2>/dev/null; then
+    if ss -ulnp 2>/dev/null | grep -qE 'udp-custom.*:53\b|:53\b.*udp-custom'; then
+        warn "udp-custom esta segurando a 53 — parando para liberar a porta"
+        systemctl stop udp-custom >/dev/null 2>&1
+        systemctl disable udp-custom >/dev/null 2>&1
+    else
+        log "udp-custom ativo em outra porta (nao conflita com a 53)"
     fi
-    modprobe tun >/dev/null 2>&1 || true
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl enable --now openvpn-server@server-tcp.service >/dev/null 2>&1 || true
-    systemctl enable --now openvpn-server@server-udp.service >/dev/null 2>&1 || true
+fi
+
+#------------------------------------------------------------------------------
+# 8. Configs de cliente
+#------------------------------------------------------------------------------
+# Sem certificado de cliente: a autenticacao e por usuario e senha do sistema
+# (verify-client-cert none). O que vai embutido e a CA e a chave tls-crypt,
+# que sao as mesmas para todos os clientes.
+write_client() {
+    local proto="$1" port="$2" out="$3"
+    {
+        echo "client"
+        echo "dev tun"
+        echo "proto $proto"
+        echo "remote $HOST $port"
+        echo "resolv-retry infinite"
+        echo "nobind"
+        echo "persist-key"
+        echo "persist-tun"
+        echo "remote-cert-tls server"
+        echo "auth-user-pass"
+        echo "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
+        echo "auth SHA256"
+        echo "verb 3"
+        echo "<ca>"
+        cat "$PKI/pki/ca.crt"
+        echo "</ca>"
+        echo "<tls-crypt>"
+        cat "$TLSCRYPT"
+        echo "</tls-crypt>"
+    } > "$out"
+    chmod 600 "$out"
 }
 
-make_firewall() {
-    echo 1 > /proc/sys/net/ipv4/ip_forward
-    grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
-    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-    if [ -n "$NET" ]; then
-        iptables -t nat -C POSTROUTING -s 10.6.0.0/24 -o "$NET" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.6.0.0/24 -o "$NET" -j MASQUERADE
-        iptables -t nat -C POSTROUTING -s 10.7.0.0/24 -o "$NET" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.7.0.0/24 -o "$NET" -j MASQUERADE
+info "Gerando configs de cliente..."
+write_client tcp "$PORT_TCP" /etc/openvpn/tcp.ovpn
+write_client udp "$PORT_UDP" /etc/openvpn/udp.ovpn
+write_client udp "$PORT_DNS" /etc/openvpn/udp53.ovpn
+# 8081 e o nginx stream que chega na 1194 (OpenVPN "over WS" na documentacao).
+# A 443 e do SSLH/nginx (TLS -> xray), nao do OpenVPN: apontar um .ovpn para la
+# so gera confusao, porque o handshake nunca chega ao OpenVPN.
+write_client tcp 8081 /etc/openvpn/ws-ssl.ovpn
+cp -f /etc/openvpn/ws-ssl.ovpn /etc/openvpn/ssl.ovpn
+
+mkdir -p /var/www/html
+cp -f /etc/openvpn/*.ovpn /var/www/html/ 2>/dev/null
+cd /var/www/html && zip -q Kyt-Project.zip tcp.ovpn udp.ovpn udp53.ovpn ssl.ovpn ws-ssl.ovpn >/dev/null 2>&1
+log "configs em /etc/openvpn/ e /var/www/html/"
+
+#------------------------------------------------------------------------------
+# 9. Subir as tres instancias
+#------------------------------------------------------------------------------
+info "Subindo as instancias..."
+systemctl daemon-reload >/dev/null 2>&1
+for inst in server-tcp server-udp vpn; do
+    systemctl enable "openvpn-server@$inst" >/dev/null 2>&1
+    systemctl restart "openvpn-server@$inst" >/dev/null 2>&1
+done
+sleep 3
+
+echo ""
+echo "============================================================"
+echo "  OPENVPN UNIFICADO"
+echo "============================================================"
+for inst in server-tcp server-udp vpn; do
+    st=$(systemctl is-active "openvpn-server@$inst" 2>/dev/null)
+    if [ "$st" = "active" ]; then
+        printf "  OK   %-12s %s\n" "$inst" "$st"
+    else
+        printf "  !!   %-12s %s\n" "$inst" "$st"
+        journalctl -u "openvpn-server@$inst" --no-pager -n 5 2>/dev/null | sed 's/^/       /'
     fi
-    iptables -C INPUT -p tcp --dport 1194 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 1194 -j ACCEPT
-    iptables -C INPUT -p udp --dport 2200 -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport 2200 -j ACCEPT
-    netfilter-persistent save >/dev/null 2>&1 || true
-    systemctl enable --now netfilter-persistent >/dev/null 2>&1 || true
-}
-
-make_client_configs() {
-    local host="${domain:-$MYIP}"
-    cat > /etc/openvpn/tcp.ovpn <<END
-client
-dev tun
-proto tcp
-remote ${host} 1194
-resolv-retry infinite
-route-method exe
-nobind
-persist-key
-persist-tun
-auth-user-pass
-allow-compression yes
-comp-lzo
-verb 3
-END
-
-    cat > /etc/openvpn/udp.ovpn <<END
-client
-dev tun
-proto udp
-remote ${host} 2200
-resolv-retry infinite
-route-method exe
-nobind
-persist-key
-persist-tun
-auth-user-pass
-allow-compression yes
-comp-lzo
-verb 3
-END
-
-    cat > /etc/openvpn/ws-ssl.ovpn <<END
-client
-dev tun
-proto tcp
-remote ${host} 443
-resolv-retry infinite
-route-method exe
-nobind
-persist-key
-persist-tun
-auth-user-pass
-allow-compression yes
-comp-lzo
-verb 3
-END
-
-    cp -f /etc/openvpn/ws-ssl.ovpn /etc/openvpn/ssl.ovpn
-}
-
-cert_ovpn() {
-    for name in tcp udp ws-ssl ssl; do
-        echo '<ca>' >> "/etc/openvpn/${name}.ovpn"
-        cat /etc/openvpn/server/ca.crt >> "/etc/openvpn/${name}.ovpn"
-        echo '</ca>' >> "/etc/openvpn/${name}.ovpn"
-        cp -f "/etc/openvpn/${name}.ovpn" "/var/www/html/${name}.ovpn"
-    done
-
-    cd /var/www/html/ || exit 0
-    zip -q Kyt-Project.zip tcp.ovpn udp.ovpn ssl.ovpn ws-ssl.ovpn >/dev/null 2>&1 || true
-    cat <<'mySiteOvpn' > /var/www/html/index.html
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8" /><title>Download da Configuracao OVPN</title><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>body{font-family:Arial;background:#101010;color:#fff}.box{max-width:680px;margin:50px auto;padding:24px;border:1px solid #555;border-radius:12px}a{color:#00d1ff}</style></head>
-<body><div class="box"><h2>Download da Configuracao OpenVPN</h2><ul>
-<li><a href="https://IP-ADDRESSS:81/tcp.ovpn">TCP 1194</a></li>
-<li><a href="https://IP-ADDRESSS:81/udp.ovpn">UDP 2200</a></li>
-<li><a href="https://IP-ADDRESSS:81/ssl.ovpn">SSL 443</a></li>
-<li><a href="https://IP-ADDRESSS:81/ws-ssl.ovpn">WS SSL 443</a></li>
-<li><a href="https://IP-ADDRESSS:81/Kyt-Project.zip">TODOS (ZIP)</a></li>
-</ul></div></body></html>
-mySiteOvpn
-    sed -i "s|IP-ADDRESSS|${domain:-$MYIP}|g" /var/www/html/index.html
-}
-
-install_ovpn() {
-    ovpn_install
-    patch_server_config
-    config_easy
-    make_firewall
-    make_client_configs
-    cert_ovpn
-    systemctl restart openvpn-server@server-tcp.service openvpn-server@server-udp.service >/dev/null 2>&1 || true
-}
-
-install_ovpn
+done
+echo ""
+echo "  PKI ......... $PKI (CA CN=vpn-ca)"
+echo "  servidor .... $SERVER_CERT_NAME"
+echo "  tls-crypt ... $TLSCRYPT (unica)"
+echo "  redes ....... $NET_TCP/24 (tcp) | $NET_UDP/24 (udp) | $NET_DNS/24 (53)"
+echo ""
+echo "  clientes: /etc/openvpn/{tcp,udp,udp53}.ovpn"
+echo "  login: usuario e senha do sistema (PAM)"
+echo ""
+echo "  novo usuario de VPN = novo usuario do sistema:"
+echo "    adduser NOME"
+echo "============================================================"

@@ -1216,7 +1216,10 @@ print_success "Vnstat"
 function ins_openvpn(){
 clear
 print_install "Instalando OpenVPN"
-#OpenVPN
+# Instalador unificado: uma PKI, um certificado de servidor, uma chave
+# tls-crypt e os tres listeners (1194/tcp, 2200/udp, 53/udp) de uma vez.
+# Antes eram dois instaladores com PKIs diferentes, e nenhum dos dois criava
+# as regras de NAT — o tunel subia mas nao passava trafego.
 run_file "media/openvpn"
 # No Ubuntu 24.04 nao existe /etc/init.d/openvpn; o servico e systemd.
 systemctl restart openvpn >/dev/null 2>&1 || true
@@ -1225,14 +1228,14 @@ print_success "OpenVPN"
 
 function ins_openvpn_udp53(){
 clear
-print_install "Instalando OpenVPN UDP 53 (DCO)"
-# OpenVPN extra na porta 53/UDP com aceleracao DCO.
-# Conflito conhecido: o udp-custom (ePro) do udp_mini tambem escuta :53 UDP.
-# O instalador desativa o udp-custom de forma controlada e avisa no final.
-if [ -f "${SCRIPT_DIR}/install-openvpn-udp53.sh" ]; then
-    bash "${SCRIPT_DIR}/install-openvpn-udp53.sh" "${OVPN53_CLIENT:-cliente1}"
-else
-    run_file "install-openvpn-udp53.sh"
+print_install "OpenVPN UDP 53"
+# A 53/udp ja e criada pelo instalador unificado (ins_openvpn). Este passo
+# existe so para manter a numeracao dos steps e garantir que as tres
+# instancias estao de pe; o script e idempotente.
+if [ -f "${SCRIPT_DIR}/media/openvpn" ]; then
+    run_file "media/openvpn"
+elif [ -f "${SCRIPT_DIR}/install-openvpn-udp53.sh" ]; then
+    bash "${SCRIPT_DIR}/install-openvpn-udp53.sh"
 fi
 print_success "OpenVPN UDP 53"
 }

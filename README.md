@@ -43,7 +43,38 @@ Leia ate o final antes de realizar a instalacao!
 | OpenVPN TCP                    | 1194 (TCP)                             |
 | OpenVPN TCP (WS)               | 8081 (TCP) -> 1194                     |
 | OpenVPN UDP                    | 2200 (UDP)                             |
+| OpenVPN UDP 53                 | 53 (UDP)                               |
 | Nginx Panel (SSL)              | 81 (HTTPS)                             |
+
+### OpenVPN (instalacao unica)
+
+Uma PKI, um certificado de servidor e uma chave `tls-crypt` para os tres
+listeners. Tudo em `media/openvpn`, que e idempotente (pode rodar de novo).
+
+| Listener | Rede do tunel | Cliente |
+|----------|---------------|---------|
+| 1194/tcp | 10.6.0.0/24   | `tcp.ovpn` |
+| 2200/udp | 10.7.0.0/24   | `udp.ovpn` |
+| 53/udp   | 10.66.66.0/24 | `udp53.ovpn` |
+| 8081/tcp (nginx stream -> 1194) | 10.6.0.0/24 | `ws-ssl.ovpn` |
+
+- **PKI:** `/etc/openvpn/easy-rsa` (CA `CN=vpn-ca`), servidor `vpn-server-2026`.
+- **tls-crypt:** `/etc/openvpn/server/tls-crypt.key`, a mesma para todos.
+- **Autenticacao:** usuario e senha do sistema (PAM). O cliente nao leva
+  certificado proprio, so a CA e a chave `tls-crypt`. Novo usuario de VPN =
+  `adduser NOME`.
+- **NAT:** `MASQUERADE` + `FORWARD` para as tres redes, persistido em
+  `/etc/iptables/rules.v4`. Sem isso o tunel sobe mas nao passa trafego.
+
+Duas armadilhas que ja custaram tempo:
+
+- **Nao** rodar dois instaladores de OpenVPN. Antes existiam `media/openvpn`
+  (PKI `CN=ChangeMe`, de 2021) e `install-openvpn-udp53.sh` (PKI
+  `CN=vpn-ca`), cada um com a sua chave `tls-crypt`. O cliente so funcionava
+  na porta cuja PKI conhecia. Hoje o segundo e so um wrapper do primeiro.
+- **Nao** desativar o `udp-custom` "para liberar a 53". Ele escuta na 36712
+  (SSH-over-UDP) e nao conflita. O instalador so mexe nele se ele estiver
+  realmente segurando a 53.
 
 ### WebSocket Proxy (Python - formato faizalsalato)
 

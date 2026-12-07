@@ -69,6 +69,12 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
     precisava ler. Reescrito como job `oneshot` com timer de 1 min
     (`limit-ip-{vmess,vless,trojan}`), parser por `awk`, log preservado e
     rotacionado por `logrotate`. Detalhes na correcao critica 10.
+26. **OpenVPN unificado** — havia dois instaladores com PKIs diferentes
+    (`CN=ChangeMe` de 2021 e `CN=vpn-ca`), dois certificados de servidor e
+    duas chaves `tls-crypt`, e nenhuma das tres redes do tunel tinha NAT.
+    Agora `media/openvpn` e o unico instalador: uma PKI, um certificado,
+    uma chave, tres listeners (1194/tcp, 2200/udp, 53/udp) e `MASQUERADE`
+    para as tres redes. Detalhes na correcao critica 11.
 
 ---
 
@@ -188,6 +194,48 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
   preservado após o ciclo; 4 execuções por timer em 3 min, 0 falhas, 0
   restarts.
 
+### 11. OpenVPN com duas PKIs, duas chaves e sem NAT
+- **Causa (instalacao duplicada):** existiam dois instaladores independentes,
+  cada um criando a sua propria infraestrutura:
+  - `media/openvpn` descompactava `media/vpn.zip` com uma PKI de 2021
+    (CA `CN=ChangeMe`) e gerava `server-tcp.conf` (1194/tcp) e
+    `server-udp.conf` (2200/udp), sem `tls-crypt`.
+  - `install-openvpn-udp53.sh` gerava outra PKI (CA `CN=vpn-ca`) e
+    `vpn.conf` (53/udp), com `tls-crypt`.
+
+  Resultado: duas CAs, dois certificados de servidor, duas chaves
+  `tls-crypt` diferentes (`tc.key` e `tls-crypt.key`), e tres configs com
+  cifras, compressao e `keepalive` inconsistentes. Um cliente so funcionava
+  na porta cuja PKI ele conhecia.
+- **Causa (sem NAT):** nenhuma das tres redes do tunel tinha `MASQUERADE`.
+  As unicas regras em `POSTROUTING` eram para `10.8.0.0/24` e `20.8.0.0/24`,
+  que nao sao usadas por instancia nenhuma. O cliente conectava, recebia IP
+  (`10.6.0.2`, `10.7.0.2`, `10.66.66.2`) e `Initialization Sequence
+  Completed`, mas nada saia para a internet.
+- **Solucao:** `media/openvpn` reescrito como instalador unico:
+  - Uma PKI (`/etc/openvpn/easy-rsa`, CA `CN=vpn-ca`), um certificado de
+    servidor (`vpn-server-2026`, RSA 2048, ate 2036) e **uma** chave
+    `tls-crypt` compartilhada pelos tres listeners e por todos os clientes.
+  - As tres configs saem do mesmo template, mudando so porta, protocolo e
+    rede: `1194/tcp -> 10.6.0.0/24`, `2200/udp -> 10.7.0.0/24`,
+    `53/udp -> 10.66.66.0/24`.
+  - `MASQUERADE` + `FORWARD` para as tres redes, persistidos em
+    `/etc/iptables/rules.v4`.
+  - A PKI velha (`/etc/openvpn/server/easy-rsa`, `CN=ChangeMe`) e movida
+    para `/root/_oldpki_*` em vez de apagada.
+  - `install-openvpn-udp53.sh` virou um wrapper que chama `media/openvpn`.
+- **Autenticacao:** login do sistema via PAM (`verify-client-cert none` +
+  `username-as-common-name`). O cliente nao precisa de certificado proprio —
+  so da CA e da chave `tls-crypt`, iguais para todos. Criar usuario de VPN =
+  `adduser NOME`.
+- **Cuidado com o udp-custom:** ele escuta na 36712 (SSH-over-UDP) e nao
+  conflita com a 53. Uma versao anterior do instalador o desativava sem
+  necessidade; agora so mexe nele se estiver realmente segurando a 53.
+- **Validado** com cliente em network namespace isolado (externo de verdade):
+  os tres tuneis sobem, recebem IP e o contador de `MASQUERADE` sobe
+  (`0 -> 1` pacote) com `HTTP 301` de `1.1.1.1`. O 8081 (nginx stream ->
+  1194) tambem sobe.
+
 ---
 
 ## 📊 Arquitetura Final (portas e serviços)
@@ -204,10 +252,11 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | 80, 8880 | Python WS Proxy | WS → Dropbear 109 |
 | 3128 | Squid | proxy HTTP |
 | 8082, 7443 | NoobzVPN | OpenConnect |
-| 1194, 2200 | OpenVPN | TCP/UDP |
+| 1194, 2200 | OpenVPN | TCP/UDP (PKI unica, login PAM) |
+| 53 UDP | OpenVPN | 10.66.66.0/24 (DCO, PKI unica) |
 | 8081 | OpenVPN TCP over WS | nginx stream -> 1194 (TCP puro) |
 | 5300 UDP | SlowDNS (dnstt) | → Dropbear 109 |
-| 53 UDP | UDP Custom | redirect → 5300 |
+| 36712 UDP | UDP Custom (ePro) | SSH-over-UDP (nao usa a 53) |
 | 7100-7300 UDP | BadVPN/UDP-mini | |
 | 81 | Nginx painel | SSL |
 | 10001-10008 | Xray | Vless/Vmess/Trojan/SS (WS+gRPC) |
@@ -238,6 +287,8 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
 | `media/ws143.py` | Proxy Python da porta 143 -> dropbear 109 (WS + CONNECT + SSH cru) |
 | `media/ws143.service` | Unit do `ws143` (porta 143) |
 | `media/nginx-stream-ovpn.conf` | Stream do nginx: 8081 -> 1194 (OpenVPN TCP puro) |
+| `media/openvpn` | Instalador unico do OpenVPN (PKI unica, 1194/tcp + 2200/udp + 53/udp, NAT) |
+| `install-openvpn-udp53.sh` | Wrapper que chama `media/openvpn` (era um instalador separado) |
 | `media/limit-ip` | Job de limite de IPs simultaneos (vmess/vless/trojan) |
 | `media/limit-ip-rm` | Remove um cliente do `config.json` do xray pelos marcadores do painel |
 | `media/limit-ip-*.service` / `.timer` | Units `oneshot` + timer de 1 min (substituem `trip`/`vlip`/`vmip`) |
