@@ -747,6 +747,12 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
 Description=Xray Service
 Documentation=https://github.com
 After=network.target nss-lookup.target
+# Sem teto de partida. O painel reinicia o xray a cada cliente criado ou
+# removido; numa limpeza em lote sao dezenas de restarts em segundos, e o
+# start-limit do systemd (5 em 10s por padrao) derruba o servico com
+# "start-limit-hit" - o xray fica parado e TODOS os protocolos caem junto.
+# 0 desliga o limite: o xray pode ser reiniciado quantas vezes for preciso.
+StartLimitIntervalSec=0
 
 [Service]
 User=www-data

@@ -131,6 +131,16 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
       chegavam com o mesmo IP (o limite virava global), e o `/openvpn` dava 404
       pela porta 80 porque o regex do nginx nao listava ele. Detalhes na secao
       "Limite de contas por IP".
+  32. **xray.service sem teto de partida** - achado ao testar o limite, e e
+      defeito de producao. O painel reinicia o xray a cada cliente criado ou
+      removido; numa limpeza em lote sao dezenas de restarts em segundos, e o
+      start-limit do systemd (5 partidas em 10s) derrubava o servico com
+      `start-limit-hit`. O xray ficava **parado** e todos os protocolos caiam
+      junto, porque o `Restart=on-failure` nao cobre falha de partida.
+      Reproduzido com 20 remocoes em sequencia. Corrigido com
+      `StartLimitIntervalSec=0` no `[Unit]` do `xray.service` e no `setup.sh`;
+      provado com 30 `systemctl restart xray` seguidos, continua `active` com os
+      11 inbounds de pe.
 
 ---
 
@@ -610,6 +620,21 @@ Ele nao conta contas: 200 requisicoes podem ser 200 contas. Por isso as duas
 respostas 429 agora trazem `tipo` - `requisicoes` (espera 15 min) ou `contas`
 (espera a janela, ou apagar uma conta). Antes as duas diziam so "Limite
 excedido", e nem o suporte nem o cliente sabiam o que fazer.
+
+### xray.service: sem teto de partida
+
+Achado durante o teste do limite, e e defeito de producao. O painel reinicia o
+xray a cada cliente criado ou removido. Numa limpeza em lote sao dezenas de
+restarts em segundos, e o start-limit do systemd (5 partidas em 10s por padrao)
+derruba o servico com `start-limit-hit`. O xray fica **parado** e todos os
+protocolos caem junto - o `Restart=on-failure` nao salva, porque o que falhou
+foi a partida, nao o processo.
+
+Reproduzido: 20 remocoes em sequencia derrubaram o xray, e ele nao voltou
+sozinho. Corrigido com `StartLimitIntervalSec=0` no `[Unit]` do
+`xray.service` (e no `setup.sh`, para nao voltar numa instalacao nova). Provado
+com 30 `systemctl restart xray` seguidos: continua `active`, 11 inbounds de pe,
+0 units falhadas.
 
 ---
 
