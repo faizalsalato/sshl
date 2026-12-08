@@ -648,3 +648,111 @@ bash init.sh   # reinstala tudo com correções
 
 Para verificar status: `systemctl is-active <servico>`
 Para ver portas: `ss -tlnp` (TCP) / `ss -ulnp` (UDP)
+
+---
+
+## 🛡️ Instalação em servidor em uso + verificação de portas
+
+Antes o `setup.sh` assumia máquina limpa. Rodar em servidor que já estava
+funcionando era perigoso: ele fazia `apt-get remove --purge ufw firewalld exim4`,
+apagava os scripts de `/root`, zerava os bancos de contas em `/etc/vmess`,
+`/etc/vless`, `/etc/trojan`, `/etc/shadowsocks`, `/etc/ssh` e reiniciava a
+máquina sem perguntar. Em produção isso derruba serviço e pode custar o acesso.
+
+### Duas etapas novas (agora 31 no total)
+
+- **2/31 — Verificar se o servidor está em uso.** Detecta instalação anterior
+  (config do xray, PKI do OpenVPN, domínio, serviços ativos) e, se encontrar,
+  faz backup de tudo que o setup vai sobrescrever em
+  `/root/_backup_setup_<data>/` antes de tocar em qualquer coisa.
+- **3/31 — Verificar portas em uso.** Percorre as 19 portas do projeto, mostra
+  quem ocupa cada uma e pergunta o que fazer.
+
+### Como a pergunta funciona
+
+Para cada porta ocupada por **outro** processo:
+
+```
+  SSH: a porta 22/tcp JA ESTA EM USO
+    ocupada por : sshd (pid 901)
+    servico     : login SSH (OpenSSH)
+
+  O que fazer? [m]anter / [t]rocar / [a]bortar:
+```
+
+- `Enter` ou `m` — mantém. O serviço que ocupa a porta será parado na instalação.
+- `t` — pede a nova porta, valida o intervalo (1-65535), recusa porta já ocupada
+  e repete até receber uma livre.
+- `a` — aborta a instalação com exit 1.
+
+Se quem ocupa a porta é o **próprio** serviço que está sendo instalado
+(`dnstt-server` na 5300, `nginx` na 443, `openvpn` na 53), não pergunta: é
+reinstalação, e o comportamento correto é reaproveitar.
+
+Sem terminal e sem stdin, mantém a porta e avisa em amarelo, em vez de travar
+esperando resposta que nunca vem.
+
+### Portas configuráveis
+
+As escolhas ficam em `/etc/blaylook/ports.conf` e são reaplicadas em toda
+reinstalação. Para trocar sem interação:
+
+```bash
+P_SSH=2222 P_HTTPS=8443 bash setup.sh
+```
+
+Variável de ambiente vence o arquivo. Hoje são 20 portas: `P_SSH`, `P_HTTP`,
+`P_HTTPS`, `P_WS`, `P_WS2`, `P_WS3`, `P_WSS`, `P_WSS2`, `P_WSS3`, `P_OVPN_TCP`,
+`P_OVPN_UDP`, `P_OVPN_DNS`, `P_DROPBEAR`, `P_STUNNEL`, `P_SLOWDNS`,
+`P_UDPCUSTOM`, `P_UDPCUSTOM_PUB`, `P_NOOBZ`, `P_NOOBZ_SSL`, `P_API`.
+
+Cada etapa lê a porta do lugar certo, e não do arquivo estático:
+
+| Serviço | Onde a porta é aplicada |
+|---|---|
+| nginx WSS | `sed` no `conf.d/ws-extra.conf` |
+| muxws (8880/2082) | `sed` no dict `PORTAS` do `/usr/local/bin/muxws` |
+| 8080 | `REDIRECT` do iptables para 10015 |
+| dropbear | `DROPBEAR_PORT` em `/etc/default/dropbear` |
+| stunnel | `accept = 0.0.0.0:<porta>` |
+| OpenVPN | `P_OVPN_*` no ambiente, lido pelo `media/openvpn` |
+| udp-custom | `listen` no `/etc/udp/config.json` + `REDIRECT` |
+| noobzvpns | `tcp_std` no `/etc/noobzvpns/config.json` |
+| SlowDNS | `SLOWDNS_PORT` nos units `server`/`client` |
+| SSHD | `Port` no `sshd_config`, validado com `sshd -t` |
+
+### Proteções contra destruição
+
+| Antes | Agora |
+|---|---|
+| `apt-get remove --purge exim4 ufw firewalld` | só em máquina limpa |
+| zerar os bancos de contas | só em máquina limpa |
+| apagar os scripts de `/root` | só em máquina limpa |
+| `reboot` no fim, incondicional | pergunta em servidor em uso |
+| `sshd_config` sobrescrito sem rede | backup + `sshd -t`; se falhar, restaura e não reinicia |
+
+### Dois defeitos encontrados durante o teste
+
+- **`ask_tty` ignorava pipe.** A função só lia de stdin quando era terminal, e
+  caía direto no `/dev/tty`. Resultado: `echo t | bash setup.sh` seria ignorado
+  e o setup manteria a porta em conflito sem o usuário entender por quê. Agora
+  lê de stdin sempre que houver linha disponível.
+- **`init_ports` ignorava o ambiente.** O arquivo de portas era carregado por
+  `source`, então `P_SSH=2222 bash setup.sh` era sobrescrito pelo que estava
+  gravado. Agora cada valor do arquivo só preenche variável vazia.
+
+### Validação
+
+Duas suítes, ambas verdes:
+
+- `_deploy/175-test-portas-local.sh` — 13 grupos: padrões, `port_in_use` por
+  protocolo, `port_owner`, save/reload, ambiente vencendo o arquivo, porta
+  livre, reinstalação, conflito sem terminal, troca, recusa de porta ocupada,
+  abortar, porta inválida.
+- `_deploy/179-test-servidor-em-uso.sh` — 14 grupos: detecção de servidor em
+  uso, backup, as cinco proteções, `init_ports` em cada etapa, portas do
+  OpenVPN pelo ambiente, e o `sed` real em `ws-extra.conf`, `muxws`,
+  `stunnel.conf`, `dropbear.conf` e `sshd`.
+
+`bash -n` limpo em `setup.sh` e `media/openvpn`.
+

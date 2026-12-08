@@ -39,9 +39,12 @@ SRV=/etc/openvpn/server
 TLSCRYPT=$SRV/tls-crypt.key
 SERVER_CERT_NAME=vpn-server-2026
 
-PORT_TCP=1194
-PORT_UDP=2200
-PORT_DNS=53
+# As portas vem do ambiente quando o setup as define (verificar_portas).
+# Sem ambiente, valem os padroes. Assim o usuario pode trocar a porta do
+# OpenVPN sem editar este arquivo.
+PORT_TCP="${P_OVPN_TCP:-1194}"
+PORT_UDP="${P_OVPN_UDP:-2200}"
+PORT_DNS="${P_OVPN_DNS:-53}"
 
 NET_TCP=10.6.0.0
 NET_UDP=10.7.0.0

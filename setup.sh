@@ -1,4 +1,4 @@
-#!/bin/bash
+﻿#!/bin/bash
 Green="\e[92;1m"
 RED="\033[31m"
 YELLOW="\033[33m"
@@ -274,9 +274,319 @@ step() {
     return 0
 }
 
+# ============================================================================
+# PORTAS
+# ----------------------------------------------------------------------------
+# Cada servico tem uma porta configuravel. Antes de instalar, o setup verifica
+# se a porta ja esta ocupada e pergunta o que fazer. Em servidor em uso isso e
+# o que evita derrubar um servico que ja roda, ou pior, perder o acesso SSH.
+#
+# As escolhas ficam em /etc/blaylook/ports.conf e sao reaplicadas nas etapas.
+# Para mudar sem interacao: P_SSH=2222 P_HTTPS=8443 bash setup.sh
+# ============================================================================
+PORTS_FILE=/etc/blaylook/ports.conf
+
+init_ports() {
+    # Carrega o que ja foi escolhido antes (reinstalacao) e completa com padroes.
+    # O arquivo NAO e "sourced" direto: um `P_SSH=2222 bash setup.sh` precisa
+    # vencer o que esta gravado, senao a escolha do usuario seria ignorada.
+    # Entao cada valor do arquivo so preenche variavel vazia.
+    if [ -r "$PORTS_FILE" ]; then
+        local k v
+        while IFS='=' read -r k v; do
+            case "$k" in ''|\#*) continue ;; esac
+            [[ "$k" =~ ^P_[A-Z0-9_]+$ ]] || continue
+            if [ -z "${!k:-}" ]; then
+                eval "$k=\"\$v\""
+            fi
+        done < "$PORTS_FILE"
+    fi
+    P_SSH=${P_SSH:-22}
+    P_HTTP=${P_HTTP:-80}
+    P_HTTPS=${P_HTTPS:-443}
+    P_WS=${P_WS:-8080}
+    P_WS2=${P_WS2:-8880}
+    P_WS3=${P_WS3:-2082}
+    P_WSS=${P_WSS:-8443}
+    P_WSS2=${P_WSS2:-2087}
+    P_WSS3=${P_WSS3:-2096}
+    P_OVPN_TCP=${P_OVPN_TCP:-1194}
+    P_OVPN_UDP=${P_OVPN_UDP:-2200}
+    P_OVPN_DNS=${P_OVPN_DNS:-53}
+    P_DROPBEAR=${P_DROPBEAR:-109}
+    P_STUNNEL=${P_STUNNEL:-444}
+    P_SLOWDNS=${P_SLOWDNS:-5300}
+    P_UDPCUSTOM=${P_UDPCUSTOM:-36712}
+    P_UDPCUSTOM_PUB=${P_UDPCUSTOM_PUB:-443}
+    P_NOOBZ=${P_NOOBZ:-8082}
+    P_NOOBZ_SSL=${P_NOOBZ_SSL:-7443}
+    P_API=${P_API:-3001}
+    export P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
+           P_OVPN_TCP P_OVPN_UDP P_OVPN_DNS P_DROPBEAR P_STUNNEL P_SLOWDNS \
+           P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API
+    # As etapas antigas leem estas variaveis; mantem em sincronia.
+    SLOWDNS_PORT="$P_SLOWDNS"
+    export SLOWDNS_PORT
+}
+
+save_ports() {
+    mkdir -p "$(dirname "$PORTS_FILE")"
+    {
+        echo "# Portas escolhidas na instalacao. Gerado por setup.sh."
+        echo "# Editar aqui e rodar o setup de novo reaplica as portas."
+        local v
+        for v in P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
+                 P_OVPN_TCP P_OVPN_UDP P_OVPN_DNS P_DROPBEAR P_STUNNEL \
+                 P_SLOWDNS P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API; do
+            eval "echo \"$v=\${$v}\""
+        done
+    } > "$PORTS_FILE"
+    chmod 644 "$PORTS_FILE"
+}
+
+# A porta esta escutando? port_in_use <porta> [tcp|udp]
+port_in_use() {
+    local port="$1" proto="${2:-tcp}" flag="-tln"
+    [ "$proto" = "udp" ] && flag="-uln"
+    ss $flag -H 2>/dev/null | grep -qE "[:.]${port}[[:space:]]"
+}
+
+# Quem ocupa a porta. Imprime "processo (pid)" ou vazio.
+port_owner() {
+    local port="$1" proto="${2:-tcp}" flag="-tlnp"
+    [ "$proto" = "udp" ] && flag="-ulnp"
+    ss $flag -H 2>/dev/null | grep -E "[:.]${port}[[:space:]]" | head -1 | \
+        sed -n 's/.*users:((\"\([^"]*\)\",pid=\([0-9]*\).*/\1 (pid \2)/p'
+}
+
+# Pergunta algo ao usuario. Ordem:
+#   1. stdin e um terminal           -> le dele
+#   2. stdin nao e terminal mas tem dados (pipe/arquivo) -> le dele
+#   3. terminal de controle /dev/tty -> le dele (sessao ssh sem -t)
+#   4. nada disso                    -> devolve vazio
+# Sem o passo 2, `echo t | bash setup.sh` seria ignorado e o setup manteria a
+# porta em conflito sem o usuario entender por que.
+ask_tty() {
+    local prompt="$1" resp=""
+    if [[ -t 0 ]]; then
+        read -rp "$prompt" resp
+        printf '%s' "$resp"
+        return 0
+    fi
+    # stdin nao-tty: se houver linha disponivel, ela e a resposta.
+    if read -r resp 2>/dev/null; then
+        printf '%s' "$resp"
+        return 0
+    fi
+    if [ -r /dev/tty ] && read -rp "$prompt" resp < /dev/tty 2>/dev/null; then
+        printf '%s' "$resp"
+        return 0
+    fi
+    printf '%s' ""
+}
+
+# check_port <nome> <variavel> <proto> <descricao> [dono_esperado]
+# Se a porta estiver ocupada por OUTRO processo, mostra quem ocupa e pergunta:
+# manter, trocar ou abortar. Se quem ocupa for o proprio servico que vamos
+# instalar (dono_esperado), e reinstalacao: nao pergunta nada.
+check_port() {
+    local nome="$1" var="$2" proto="$3" desc="$4" esperado="${5:-}"
+    local port owner novo resp
+
+    eval "port=\${$var}"
+
+    if ! port_in_use "$port" "$proto"; then
+        echo -e "  ${OK} ${nome}: ${port}/${proto} livre"
+        return 0
+    fi
+
+    owner=$(port_owner "$port" "$proto")
+    [ -z "$owner" ] && owner="processo desconhecido"
+
+    # Reinstalacao: quem ocupa a porta e o servico que esta sendo instalado.
+    if [ -n "$esperado" ] && echo "$owner" | grep -qiE "$esperado"; then
+        echo -e "  ${OK} ${nome}: ${port}/${proto} ja e do ${esperado} (reinstalacao)"
+        return 0
+    fi
+
+    echo ""
+    echo -e "  ${YELLOW}${nome}: a porta ${port}/${proto} JA ESTA EM USO${FONT}"
+    echo -e "    ocupada por : ${owner}"
+    echo -e "    servico     : ${desc}"
+    echo ""
+
+    while true; do
+        resp=$(ask_tty "  O que fazer? [m]anter / [t]rocar / [a]bortar: ")
+
+        # Sem terminal e sem stdin: nao da para perguntar. Mantem e avisa bem
+        # alto, porque o servico que ocupa a porta sera parado na instalacao.
+        if [ -z "$resp" ]; then
+            if [[ ! -t 0 ]] && [[ ! -r /dev/tty ]]; then
+                echo -e "  ${YELLOW}Sem terminal: mantendo ${port}/${proto}.${FONT}"
+                echo -e "  ${YELLOW}O servico que ocupa a porta sera parado na instalacao.${FONT}"
+                echo -e "  ${YELLOW}Para escolher outra porta: P_${nome// /_}=<porta> bash setup.sh${FONT}"
+                return 0
+            fi
+            # Terminal existe mas o usuario apertou Enter: Enter = manter.
+            echo -e "  ${YELLOW}Mantendo ${port}/${proto}.${FONT}"
+            echo -e "  ${YELLOW}O servico que ocupa a porta sera parado na instalacao.${FONT}"
+            return 0
+        fi
+
+        case "${resp,,}" in
+            m|manter|"")
+                echo -e "  ${YELLOW}Mantendo ${port}/${proto}.${FONT}"
+                echo -e "  ${YELLOW}O servico que ocupa a porta sera parado na instalacao.${FONT}"
+                return 0
+                ;;
+            t|trocar)
+                while true; do
+                    novo=$(ask_tty "  Nova porta para ${nome} (1-65535): ")
+                    if ! [[ "$novo" =~ ^[0-9]+$ ]] || [ "$novo" -lt 1 ] || [ "$novo" -gt 65535 ]; then
+                        echo -e "  ${ERROR} Porta invalida: '${novo}'"
+                        continue
+                    fi
+                    if port_in_use "$novo" "$proto"; then
+                        echo -e "  ${ERROR} ${novo}/${proto} tambem esta em uso ($(port_owner "$novo" "$proto"))."
+                        continue
+                    fi
+                    eval "$var=$novo"
+                    echo -e "  ${OK} ${nome} passa para ${novo}/${proto}"
+                    return 0
+                done
+                ;;
+            a|abortar)
+                echo ""
+                echo "  Instalacao abortada pelo usuario (conflito de porta em ${nome})."
+                exit 1
+                ;;
+            *) echo -e "  ${ERROR} Responda m, t ou a." ;;
+        esac
+    done
+}
+
+# Verifica todas as portas do projeto. Roda como etapa, antes de instalar.
+function verificar_portas(){
+clear
+    print_install "Verificando portas em uso"
+    init_ports
+
+    echo "  Dominio : $(cat /etc/xray/domain 2>/dev/null || echo '(ainda nao definido)')"
+    echo "  Servidor: $(hostname -I 2>/dev/null | awk '{print $1}')"
+    echo ""
+    echo "  Portas ocupadas por outro servico vao perguntar o que fazer."
+    echo ""
+
+    check_port "SSH"           P_SSH         tcp "login SSH (OpenSSH)"              "sshd|ssh"
+    check_port "HTTP"          P_HTTP        tcp "nginx - HTTP"                     "nginx"
+    check_port "HTTPS"         P_HTTPS       tcp "nginx - HTTPS/TLS"                "nginx"
+    check_port "WS SSH"        P_WS          tcp "nginx - SSH over WebSocket"       "nginx"
+    check_port "WS SSH 2"      P_WS2         tcp "nginx - SSH WS alternativo"       "nginx"
+    check_port "WS SSH 3"      P_WS3         tcp "nginx - SSH WS alternativo"       "nginx"
+    check_port "WSS SSH"       P_WSS         tcp "nginx - SSH WS com TLS"           "nginx"
+    check_port "WSS SSH 2"     P_WSS2        tcp "nginx - SSH WSS alternativo"      "nginx"
+    check_port "WSS SSH 3"     P_WSS3        tcp "nginx - SSH WSS alternativo"      "nginx"
+    check_port "Dropbear"      P_DROPBEAR    tcp "SSH leve"                         "dropbear"
+    check_port "Stunnel"       P_STUNNEL     tcp "SSH over TLS"                     "stunnel"
+    check_port "OpenVPN TCP"   P_OVPN_TCP    tcp "OpenVPN TCP"                      "openvpn"
+    check_port "OpenVPN UDP"   P_OVPN_UDP    udp "OpenVPN UDP"                      "openvpn"
+    check_port "OpenVPN DNS"   P_OVPN_DNS    udp "OpenVPN disfarcado de DNS"        "openvpn"
+    check_port "SlowDNS"       P_SLOWDNS     udp "dnstt (SlowDNS)"                  "dnstt-server"
+    check_port "UDP Custom"    P_UDPCUSTOM   udp "udp-custom (escuta local)"        "udp-custom"
+    check_port "NoobzVPN"      P_NOOBZ       tcp "noobzvpns"                        "noobzvpns"
+    check_port "NoobzVPN TLS"  P_NOOBZ_SSL   tcp "noobzvpns TLS"                    "noobzvpns"
+    check_port "API"           P_API         tcp "API do gerenciador"               "node"
+
+    save_ports
+    echo ""
+    echo -e "  ${OK} Portas salvas em ${PORTS_FILE}"
+    print_success "Portas"
+}
+
+# ============================================================================
+# SERVIDOR EM USO
+# ----------------------------------------------------------------------------
+# Instalar por cima de um servidor que ja roda e o caso normal aqui, mas exige
+# cuidado: backup antes de sobrescrever config e nada de purge/rm -rf/reboot
+# automatico em cima de servico em producao.
+# ============================================================================
+servidor_em_uso() {
+    local marcas=0
+    [ -s /etc/xray/config.json ] && marcas=$((marcas+1))
+    [ -d /etc/openvpn/easy-rsa/pki ] && marcas=$((marcas+1))
+    [ -s /etc/xray/domain ] && marcas=$((marcas+1))
+    systemctl is-active --quiet xray 2>/dev/null && marcas=$((marcas+1))
+    systemctl is-active --quiet nginx 2>/dev/null && marcas=$((marcas+1))
+    systemctl is-active --quiet openvpn-server@server-tcp 2>/dev/null && marcas=$((marcas+1))
+    [ "$marcas" -ge 2 ]
+}
+
+# Copia as configs que o setup vai tocar para /root/_backup_setup_<data>.
+# Imprime o caminho do backup.
+backup_configs() {
+    local dst="/root/_backup_setup_$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$dst" 2>/dev/null || { echo ""; return 1; }
+    local f
+    for f in /etc/xray/config.json /etc/xray/domain /etc/xray/xray.crt \
+             /etc/xray/xray.key /etc/nginx/nginx.conf /etc/ssh/sshd_config \
+             /etc/default/dropbear /etc/stunnel/stunnel.conf \
+             /etc/udp/config.json /etc/noobzvpns/config.json \
+             /etc/systemd/system/server.service \
+             /etc/systemd/system/client.service \
+             /etc/blaylook/ports.conf; do
+        [ -e "$f" ] && cp -a "$f" "$dst/" 2>/dev/null
+    done
+    [ -d /etc/openvpn/server ] && cp -a /etc/openvpn/server "$dst/openvpn-server" 2>/dev/null
+    [ -d /etc/nginx/conf.d ] && cp -a /etc/nginx/conf.d "$dst/nginx-conf.d" 2>/dev/null
+    [ -d /etc/nginx/stream.d ] && cp -a /etc/nginx/stream.d "$dst/nginx-stream.d" 2>/dev/null
+    echo "$dst"
+}
+
+# Roda no inicio da instalacao: detecta servidor em uso, faz backup e avisa.
+function preparar_servidor_em_uso(){
+clear
+    print_install "Verificando se o servidor ja esta em uso"
+
+    if ! servidor_em_uso; then
+        echo -e "  ${OK} Servidor limpo: nenhuma instalacao anterior detectada."
+        echo -e "  ${OK} Nada a preservar."
+        return 0
+    fi
+
+    echo -e "  ${YELLOW}Este servidor JA TEM uma instalacao rodando.${NC}"
+    echo ""
+    echo "  Servicos ativos agora:"
+    local s st
+    for s in ssh nginx xray openvpn-server@server-tcp openvpn-server@server-udp \
+             openvpn-server@vpn dropbear stunnel4 server client udp-custom noobzvpns; do
+        st=$(systemctl is-active "$s" 2>/dev/null)
+        [ "$st" = "active" ] && echo -e "    ${green}ativo${NC}   $s"
+    done
+    echo ""
+
+    local bkp
+    bkp=$(backup_configs)
+    if [ -n "$bkp" ]; then
+        echo -e "  ${OK} Backup das configs em: ${bkp}"
+        echo -e "  ${DIM:-}Para voltar atras: cp -a ${bkp}/. /etc/  (confira antes)${NC}"
+    else
+        echo -e "  ${YELLOW}Nao foi possivel criar o backup em /root.${NC}"
+    fi
+    echo ""
+    echo -e "  ${YELLOW}O setup NAO vai:${NC}"
+    echo "    - remover pacotes com purge (exim4, ufw, firewalld ficam como estao se em uso)"
+    echo "    - apagar arquivos de /root"
+    echo "    - reiniciar a maquina sem perguntar"
+    echo ""
+    echo -e "  ${YELLOW}O setup VAI:${NC}"
+    echo "    - sobrescrever configs dos servicos que ele instala (com backup acima)"
+    echo "    - reiniciar esses servicos ao final"
+    echo ""
+    print_success "Servidor em uso"
+}
+
 # Mostra o resumo final. Chamado no fim de instal().
-resumo_etapas() {
-    local total=$((ETAPAS_OK + ${#ETAPAS_FALHAS[@]}))
+resumo_etapas() {    local total=$((ETAPAS_OK + ${#ETAPAS_FALHAS[@]}))
     echo ""
     echo -e "${green}============================================================${FONT}"
     echo -e "  RESUMO DA INSTALACAO"
@@ -398,8 +708,15 @@ function base_package() {
     apt-get clean
     apt-get autoremove "${APT_ARGS[@]}"
     apt-get install "${APT_ARGS[@]}" debconf-utils
-    apt-get remove --purge "${APT_ARGS[@]}" exim4 || true
-    apt-get remove --purge "${APT_ARGS[@]}" ufw firewalld || true
+    # Em servidor em uso, NAO removemos pacotes: ufw/firewalld/exim4 podem ser
+    # justamente o firewall ou o MTA que o servidor usa hoje. Purgar isso
+    # derruba servico em producao. Em maquina limpa, a limpeza e segura.
+    if servidor_em_uso; then
+        echo -e "${YELLOW}Servidor em uso: mantendo exim4/ufw/firewalld instalados.${NC}"
+    else
+        apt-get remove --purge "${APT_ARGS[@]}" exim4 || true
+        apt-get remove --purge "${APT_ARGS[@]}" ufw firewalld || true
+    fi
     apt-get install "${APT_ARGS[@]}" --no-install-recommends software-properties-common
     echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
     echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
@@ -572,12 +889,19 @@ function ensure_nginx_stream_include() {
 }
 
 function make_folder_xray() {
-rm -rf /etc/vmess/.vmess.db
-    rm -rf /etc/vless/.vless.db
-    rm -rf /etc/trojan/.trojan.db
-    rm -rf /etc/shadowsocks/.shadowsocks.db
-    rm -rf /etc/ssh/.ssh.db
-    rm -rf /etc/user-create/user.log
+    # Em servidor em uso, os bancos de contas existentes NAO sao apagados:
+    # rm -rf neles apagaria todas as contas criadas (vmess/vless/trojan/ss/ssh).
+    # Em maquina limpa, a limpeza evita lixo de uma instalacao anterior.
+    if servidor_em_uso; then
+        echo -e "${YELLOW}Servidor em uso: preservando os bancos de contas existentes.${NC}"
+    else
+        rm -rf /etc/vmess/.vmess.db
+        rm -rf /etc/vless/.vless.db
+        rm -rf /etc/trojan/.trojan.db
+        rm -rf /etc/shadowsocks/.shadowsocks.db
+        rm -rf /etc/ssh/.ssh.db
+        rm -rf /etc/user-create/user.log
+    fi
     mkdir -p /etc/xray
     mkdir -p /etc/vmess
     mkdir -p /etc/vless
@@ -701,11 +1025,20 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
     fetch_file "media/xray.conf" "/etc/nginx/conf.d/xray.conf" >/dev/null 2>&1
     sed -i "s/xxx/${domain}/g" /etc/nginx/conf.d/xray.conf
 
-    # Portas extras do cartao (8080/8880/2082/8443/2087/2096/8081) servidas
-    # pelo nginx. Antes eram do haproxy; hoje o nginx faz o papel dele.
+    # Portas extras do cartao servidas pelo nginx. Antes eram do haproxy.
     fetch_file "media/ws-extra.conf" "/etc/nginx/conf.d/ws-extra.conf" >/dev/null 2>&1
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
         sed -i "s/usa\.checker\.mobi/${domain}/g" /etc/nginx/conf.d/ws-extra.conf
+        # So as portas que o nginx realmente escuta ficam aqui: as WSS
+        # (8443/2087/2096) e a HTTPS. As 8080/8880/2082 NAO sao do nginx neste
+        # desenho: a 8080 e REDIRECT do iptables e a 8880/2082 sao do muxws.
+        # Mexer nelas aqui nao teria efeito e criaria confusao.
+        init_ports
+        sed -i -E "s/^([[:space:]]*)listen 8443 ssl;/\1listen ${P_WSS} ssl;/"  /etc/nginx/conf.d/ws-extra.conf
+        sed -i -E "s/^([[:space:]]*)listen 2087 ssl;/\1listen ${P_WSS2} ssl;/" /etc/nginx/conf.d/ws-extra.conf
+        sed -i -E "s/^([[:space:]]*)listen 2096 ssl;/\1listen ${P_WSS3} ssl;/" /etc/nginx/conf.d/ws-extra.conf
+        sed -i -E "s/^([[:space:]]*)listen 443 ssl http2;/\1listen ${P_HTTPS} ssl http2;/" /etc/nginx/conf.d/ws-extra.conf
+        sed -i -E "s/^([[:space:]]*)listen \[::\]:443 ssl http2;/\1listen [::]:${P_HTTPS} ssl http2;/" /etc/nginx/conf.d/ws-extra.conf
     fi
     mkdir -p /etc/nginx/snippets
     fetch_file "media/snippets/xray-ws-locations.conf" "/etc/nginx/snippets/xray-ws-locations.conf" >/dev/null 2>&1
@@ -860,8 +1193,11 @@ fetch_file "media/limmit" "./limmit" && chmod +x limmit && ./limmit
 mkdir -p /etc/udp
 cp -f "${SCRIPT_DIR}/media/udp-custom.sh" /etc/udp/udp-custom
 chmod +x /etc/udp/udp-custom
-cat > /etc/udp/config.json << 'EOF'
-{"listen": "127.0.0.1:36712", "target": "127.0.0.1:22", "proto": "udp"}
+# Portas escolhidas em verificar_portas: a local (onde o servico escuta) e a
+# publica (o REDIRECT do iptables). Trocar a publica nao mexe no servico.
+init_ports
+cat > /etc/udp/config.json << EOF
+{"listen": "127.0.0.1:${P_UDPCUSTOM}", "target": "127.0.0.1:22", "proto": "udp"}
 EOF
 
 cat > /etc/systemd/system/udp-custom.service << 'EOF'
@@ -884,14 +1220,18 @@ EOF
 systemctl daemon-reload
 systemctl enable --now udp-custom >/dev/null 2>&1 || true
 
-# 443/udp -> 36712: a publica e so um redirect, o servico fica em localhost
+# 443/udp -> porta local: a publica e so um redirect, o servico fica em localhost
 if command -v iptables >/dev/null 2>&1; then
-    iptables -t nat -C PREROUTING -p udp --dport 443 -j REDIRECT --to-ports 36712 2>/dev/null || \
-        iptables -t nat -A PREROUTING -p udp --dport 443 -j REDIRECT --to-ports 36712
-    iptables -C INPUT -p udp --dport 443 -j ACCEPT 2>/dev/null || \
-        iptables -I INPUT -p udp --dport 443 -j ACCEPT
+    # Limpa redirects antigos para a porta local deste servico antes de recriar
+    while iptables -t nat -C PREROUTING -p udp --dport "${P_UDPCUSTOM_PUB}" -j REDIRECT --to-ports "${P_UDPCUSTOM}" 2>/dev/null; do
+        iptables -t nat -D PREROUTING -p udp --dport "${P_UDPCUSTOM_PUB}" -j REDIRECT --to-ports "${P_UDPCUSTOM}" 2>/dev/null || break
+    done
+    iptables -t nat -C PREROUTING -p udp --dport "${P_UDPCUSTOM_PUB}" -j REDIRECT --to-ports "${P_UDPCUSTOM}" 2>/dev/null || \
+        iptables -t nat -A PREROUTING -p udp --dport "${P_UDPCUSTOM_PUB}" -j REDIRECT --to-ports "${P_UDPCUSTOM}"
+    iptables -C INPUT -p udp --dport "${P_UDPCUSTOM_PUB}" -j ACCEPT 2>/dev/null || \
+        iptables -I INPUT -p udp --dport "${P_UDPCUSTOM_PUB}" -j ACCEPT
     netfilter-persistent save >/dev/null 2>&1 || true
-    print_success "UDP Custom (443/udp -> 127.0.0.1:36712)"
+    print_success "UDP Custom (${P_UDPCUSTOM_PUB}/udp -> 127.0.0.1:${P_UDPCUSTOM})"
 fi
 
 # // Installing NoobzVPN
@@ -912,13 +1252,15 @@ else
     cp -f key.pem /etc/noobzvpns/
     cp -f config.json /etc/noobzvpns/
     # A 8080 e o proxy WebSocket do SSH (nginx -> ws 10015 -> dropbear), a mesma
-    # coisa que a 143. O noobzvpns sai para a 8082 para nao disputar a porta.
+    # coisa que a 143. O noobzvpns sai para a porta escolhida em verificar_portas
+    # para nao disputar a porta.
+    init_ports
     if [ -f /etc/noobzvpns/config.json ]; then
-        python3 - <<'PYEOF' 2>/dev/null || sed -i 's/"tcp_std": \[[^]]*\]/"tcp_std": [8082]/' /etc/noobzvpns/config.json
+        python3 - <<PYEOF 2>/dev/null || sed -i 's/"tcp_std": \[[^]]*\]/"tcp_std": [${P_NOOBZ}]/' /etc/noobzvpns/config.json
 import json
 p = "/etc/noobzvpns/config.json"
 d = json.load(open(p))
-d["tcp_std"] = [8082]
+d["tcp_std"] = [${P_NOOBZ}]
 json.dump(d, open(p, "w"), indent=8)
 PYEOF
     fi
@@ -1166,11 +1508,38 @@ clear
 function ins_SSHD(){
 clear
 print_install "Instalando SSHD"
-fetch_file "media/sshd" "/etc/ssh/sshd_config" >/dev/null 2>&1
-chmod 700 /etc/ssh/sshd_config
-systemctl restart ssh 2>/dev/null || true
-systemctl status ssh --no-pager -l 2>/dev/null | head -8 || true
-print_success "SSHD"
+    # Sobrescrever o sshd_config e o passo mais perigoso do setup: um arquivo
+    # errado aqui tira o acesso ao servidor. Em servidor em uso, guardamos o
+    # original e validamos com sshd -t antes de recarregar; se falhar, voltamos.
+    local bkp=""
+    if [ -f /etc/ssh/sshd_config ]; then
+        bkp="/root/sshd_config.bkp.$(date +%Y%m%d-%H%M%S)"
+        cp -a /etc/ssh/sshd_config "$bkp" 2>/dev/null && \
+            echo -e "  ${OK} sshd_config atual salvo em ${bkp}"
+    fi
+    fetch_file "media/sshd" "/etc/ssh/sshd_config" >/dev/null 2>&1
+    chmod 700 /etc/ssh/sshd_config
+    # A porta do SSH vem de verificar_portas. Sem isso o arquivo mantem 22 e a
+    # escolha do usuario nao vale.
+    init_ports
+    sed -i -E "s/^[[:space:]]*#?[[:space:]]*Port[[:space:]]+[0-9]+/Port ${P_SSH}/" /etc/ssh/sshd_config
+    if ! grep -qE "^[[:space:]]*Port[[:space:]]+${P_SSH}\b" /etc/ssh/sshd_config; then
+        echo "Port ${P_SSH}" >> /etc/ssh/sshd_config
+    fi
+    # Validacao: se o arquivo nao passar, restaura e nao reinicia.
+    if ! sshd -t 2>/dev/null; then
+        echo -e "${RED}sshd_config invalido. Restaurando o anterior.${NC}"
+        sshd -t 2>&1 | head -5
+        if [ -n "$bkp" ] && [ -f "$bkp" ]; then
+            cp -a "$bkp" /etc/ssh/sshd_config
+            echo -e "${YELLOW}sshd_config restaurado; SSH nao foi reiniciado.${NC}"
+        fi
+        return 1
+    fi
+    systemctl restart ssh 2>/dev/null || true
+    systemctl status ssh --no-pager -l 2>/dev/null | head -8 || true
+    echo -e "  ${OK} SSH na porta ${P_SSH}"
+    print_success "SSHD"
 }
 
 clear
@@ -1182,9 +1551,12 @@ apt-get install "${APT_ARGS[@]}" dropbear > /dev/null 2>&1
 fetch_file "media/issue.net" "/etc/issue.net"
 fetch_file "media/dropbear.conf" "/etc/default/dropbear"
 chmod +x /etc/default/dropbear
-# O dropbear escuta SO na 109. A porta 143 NAO e do dropbear: ela e servida
-# pelo nginx, que faz proxy WebSocket para o `ws` na 10015, e o `ws` entrega
-# no dropbear 109. Assim o cliente SSH-over-WS usa a 143 e o dropbear fica
+# A porta do dropbear vem de verificar_portas.
+init_ports
+sed -i -E "s/^DROPBEAR_PORT=.*/DROPBEAR_PORT=${P_DROPBEAR}/" /etc/default/dropbear
+# O dropbear escuta SO na porta configurada. A porta 143 NAO e do dropbear: ela
+# e servida pelo nginx, que faz proxy WebSocket para o `ws` na 10015, e o `ws`
+# entrega no dropbear. Assim o cliente SSH-over-WS usa a 143 e o dropbear fica
 # fechado atras do proxy.
 sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS=""|' /etc/default/dropbear
 # Libera a 143 no firewall (quem escuta nela e o nginx) e persiste
@@ -1375,6 +1747,7 @@ function ins_muxws(){
 
     # O nginx deixa de escutar as portas publicas e passa a escutar so no
     # loopback, uma porta por publica. Quem recebe de fora e o mux.
+    init_ports
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
         sed -i 's/^[[:space:]]*listen 143;$/    listen 127.0.0.1:10016;/' \
             /etc/nginx/conf.d/ws-extra.conf
@@ -1388,7 +1761,16 @@ function ins_muxws(){
             /etc/nginx/conf.d/ws-extra.conf
     fi
 
-    for p in 143 8080 8880 2082; do
+    # O muxws tem as portas publicas no proprio codigo (dict PORTAS). Reescreve
+    # as chaves para as portas escolhidas, senao trocar a porta no setup nao
+    # muda nada e o servico continua escutando nas antigas.
+    if [ -f /usr/local/bin/muxws ]; then
+        sed -i -E "s/^([[:space:]]*)8880:[[:space:]]*10880,/\1${P_WS2}: 10880,/" /usr/local/bin/muxws
+        sed -i -E "s/^([[:space:]]*)2082:[[:space:]]*12082,/\1${P_WS3}: 12082,/" /usr/local/bin/muxws
+        echo "    muxws: portas ${P_WS2} e ${P_WS3}"
+    fi
+
+    for p in 143 "$P_WS" "$P_WS2" "$P_WS3"; do
         iptables -C INPUT -p tcp --dport "$p" -j ACCEPT 2>/dev/null || \
             iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
     done
@@ -1397,21 +1779,21 @@ function ins_muxws(){
     # 10012 e 10015 (as portas estao hardcoded no binario, ele ignora o
     # listen_port do tun.conf). Entao a 8080 e um REDIRECT do kernel para a
     # 10015. Mesmo processo, mesmo comportamento.
-    while iptables -t nat -C PREROUTING -p tcp --dport 8080 \
+    while iptables -t nat -C PREROUTING -p tcp --dport "$P_WS" \
         -j REDIRECT --to-ports 10015 2>/dev/null; do
-        iptables -t nat -D PREROUTING -p tcp --dport 8080 \
+        iptables -t nat -D PREROUTING -p tcp --dport "$P_WS" \
             -j REDIRECT --to-ports 10015
     done
-    while iptables -t nat -C OUTPUT -p tcp --dport 8080 \
+    while iptables -t nat -C OUTPUT -p tcp --dport "$P_WS" \
         -j REDIRECT --to-ports 10015 2>/dev/null; do
-        iptables -t nat -D OUTPUT -p tcp --dport 8080 \
+        iptables -t nat -D OUTPUT -p tcp --dport "$P_WS" \
             -j REDIRECT --to-ports 10015
     done
-    iptables -t nat -A PREROUTING -p tcp --dport 8080 \
+    iptables -t nat -A PREROUTING -p tcp --dport "$P_WS" \
         -j REDIRECT --to-ports 10015
-    iptables -t nat -A OUTPUT -p tcp --dport 8080 \
+    iptables -t nat -A OUTPUT -p tcp --dport "$P_WS" \
         -j REDIRECT --to-ports 10015
-    echo "    redirect 8080 -> 10015/tcp: ativo (mesmo servico ws Go)"
+    echo "    redirect ${P_WS} -> 10015/tcp: ativo (mesmo servico ws Go)"
 
     # O ws8080 (Python) existiu por um tempo e nao e mais usado.
     systemctl stop ws8080 >/dev/null 2>&1 || true
@@ -1490,6 +1872,11 @@ clear
 print_install "Instalando Stunnel4 (porta 444)"
     apt-get install "${APT_ARGS[@]}" stunnel4 >/dev/null 2>&1
     fetch_file "media/stunnel.conf" "/etc/stunnel/stunnel.conf" >/dev/null 2>&1
+    # A porta do stunnel vem de verificar_portas.
+    init_ports
+    if [ -f /etc/stunnel/stunnel.conf ]; then
+        sed -i -E "s#^([[:space:]]*)accept = 0\.0\.0\.0:[0-9]+#\1accept = 0.0.0.0:${P_STUNNEL}#" /etc/stunnel/stunnel.conf
+    fi
     # Ativar stunnel4
     if [ -f /etc/default/stunnel4 ]; then
         sed -i 's/ENABLED=0/ENABLED=1/g' /etc/default/stunnel4
@@ -1781,6 +2168,11 @@ print_install "Ativando servicos"
 # Fingsi Install Script
 # Cada etapa pergunta antes de rodar (ask_step/step). Modo em ASK_MODE:
 # ask (padrao com terminal), yes (tudo automatico), no (so lista).
+
+# Carrega as portas escolhidas (ou os padroes) antes de qualquer etapa. Assim
+# pular a etapa de verificacao nao deixa variavel vazia nas etapas seguintes.
+init_ports
+
 function instal(){
 clear
     echo ""
@@ -1792,51 +2184,85 @@ clear
     echo "=============================================================="
     echo ""
 
-    step "1/29  Preparacao inicial do sistema"        first_setup
-    step "2/29  Nginx"                               nginx_install
-    step "3/29  Pacotes base"                        base_package
-    step "4/29  Speedtest Ookla"                     install_speedtest_ookla
-    step "5/29  Diretorios do Xray"                  make_folder_xray
-    step "6/29  Definir dominio"                     pasang_domain
-    step "7/29  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
-    step "8/29  Certificado SSL (Let's Encrypt)"     pasang_ssl
-    step "9/29 Core Xray"                           install_xray
-    step "10/29 Servidor SSH"                        ssh
-    step "11/29 UDP Mini"                            udp_mini
-    step "12/29 SlowDNS (dnstt)"                     ssh_slow
-    step "13/29 DNS do SlowDNS (Cloudflare)"         slowdns_dns
-    step "14/29 Configuracao do SSHD"                ins_SSHD
-    step "15/29 Dropbear"                            ins_dropbear
-    step "16/29 Mux das portas WS (SSH + CONNECT + WS)" ins_muxws
-    step "17/29 Stunnel4"                            ins_stunnel
-    step "18/29 SSLH"                                ins_sslh
-    step "19/29 Squid (desativar)"                    ins_squid
-    step "20/29 Vnstat"                              ins_vnstat
-    step "21/29 OpenVPN"                             ins_openvpn
-    step "22/29 OpenVPN UDP 53"                      ins_openvpn_udp53
-    step "23/29 Backup automatico"                   ins_backup
-    step "24/29 Swap"                                ins_swab
-    step "25/29 Epro (limite de IP)"                 ins_epro
-    step "26/29 Reiniciar servicos"                  ins_restart
-    step "27/29 Menu"                                menu
-    step "28/29 Profile"                             profile
-    step "29/29 Servicos no boot"                    enable_services
+    step "1/31  Preparacao inicial do sistema"        first_setup
+    step "2/31  Verificar se o servidor esta em uso"  preparar_servidor_em_uso
+    step "3/31  Verificar portas em uso"              verificar_portas
+    step "4/31  Nginx"                               nginx_install
+    step "5/31  Pacotes base"                        base_package
+    step "6/31  Speedtest Ookla"                     install_speedtest_ookla
+    step "7/31  Diretorios do Xray"                  make_folder_xray
+    step "8/31  Definir dominio"                     pasang_domain
+    step "9/31  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
+    step "10/31 Certificado SSL (Let's Encrypt)"     pasang_ssl
+    step "11/31 Core Xray"                           install_xray
+    step "12/31 Servidor SSH"                        ssh
+    step "13/31 UDP Mini"                            udp_mini
+    step "14/31 SlowDNS (dnstt)"                     ssh_slow
+    step "15/31 DNS do SlowDNS (Cloudflare)"         slowdns_dns
+    step "16/31 Configuracao do SSHD"                ins_SSHD
+    step "17/31 Dropbear"                            ins_dropbear
+    step "18/31 Mux das portas WS (SSH + CONNECT)"   ins_muxws
+    step "19/31 Stunnel4"                            ins_stunnel
+    step "20/31 SSLH"                                ins_sslh
+    step "21/31 Squid (desativar)"                   ins_squid
+    step "22/31 Vnstat"                              ins_vnstat
+    step "23/31 OpenVPN"                             ins_openvpn
+    step "24/31 OpenVPN UDP 53"                      ins_openvpn_udp53
+    step "25/31 Backup automatico"                   ins_backup
+    step "26/31 Swap"                                ins_swab
+    step "27/31 Epro (limite de IP)"                 ins_epro
+    step "28/31 Reiniciar servicos"                  ins_restart
+    step "29/31 Menu"                                menu
+    step "30/31 Profile"                             profile
+    step "31/31 Servicos no boot"                    enable_services
 
     # Resumo: quantas etapas passaram e quais falharam. O setup NAO para por
     # causa de uma etapa com erro, mas quem instalou precisa saber o que ficou
     # pendente antes de a maquina reiniciar.
     resumo_etapas
-    restart_system
+    reiniciar_final
 }
+
+# Reinicio final. Em servidor em uso, reiniciar sem perguntar derruba tudo o
+# que roda ali (inclusive sessoes de clientes). Por isso perguntamos.
+reiniciar_final() {
+    echo ""
+    if servidor_em_uso; then
+        local resp
+        resp=$(ask_tty "  Reiniciar o servidor agora? [s/N]: ")
+        case "${resp,,}" in
+            s|sim|y|yes)
+                echo "  Reiniciando em 5 segundos..."
+                sleep 5
+                reboot
+                ;;
+            *)
+                echo -e "  ${YELLOW}Reboot cancelado.${NC}"
+                echo "  Os servicos ja foram reiniciados pelas etapas."
+                echo "  Para reiniciar depois: reboot"
+                ;;
+        esac
+    else
+        echo "  O VPS sera reiniciado em 5 segundos."
+        sleep 5
+        reboot
+    fi
+}
+
 instal
 echo ""
 history -c
+# Limpeza dos temporarios da instalacao. Em servidor em uso, apagar /root/*.sh
+# apagaria scripts do proprio dono do servidor: so removemos o que este setup
+# cria.
 rm -rf /root/menu
 rm -rf /root/*.zip
-rm -rf /root/*.sh
 rm -rf /root/LICENSE
 rm -rf /root/README.md
 rm -rf /root/domain
+if ! servidor_em_uso; then
+    rm -rf /root/*.sh
+fi
 #sudo hostnamectl set-hostname $user
 secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
@@ -1846,6 +2272,4 @@ for svc in ssh dropbear muxws ws143 stunnel4 nginx xray ws cron netfilter-persis
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done
-echo "O VPS sera reiniciado."
-sleep 5
-reboot
+# O reboot agora e decidido em reiniciar_final (pergunta em servidor em uso).
