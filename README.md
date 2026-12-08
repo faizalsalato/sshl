@@ -253,8 +253,8 @@ O túnel local (client → `127.0.0.1:5300`) já funciona sem esses registros.
 
 ## API DE GERENCIAMENTO (pasta `api/`)
 
-API REST em Node.js que cria, renova, lista e remove contas nos 12 protocolos.
-Cada protocolo tem um wrapper em `/usr/bin/sakaru` .. `/usr/bin/sakaru12`.
+API REST em Node.js que cria, renova, lista e remove contas nos 13 protocolos.
+Cada protocolo tem um wrapper em `/usr/bin/sakaru` .. `/usr/bin/sakaru13`.
 
 ### Instalacao
 
@@ -262,7 +262,7 @@ Cada protocolo tem um wrapper em `/usr/bin/sakaru` .. `/usr/bin/sakaru12`.
 API_KEY="sua_chave_forte" API_PORT=3000 bash api/install.sh
 ```
 
-O instalador faz: baixa `server.js`, instala os 12 wrappers `sakaru*` em
+O instalador faz: baixa `server.js`, instala os 13 wrappers `sakaru*` em
 `/usr/bin`, instala dependencias npm, cria `/opt/api-ssl/.env` (chmod 600)
 e registra o processo no PM2 com o nome `api-ssl`.
 
@@ -281,13 +281,59 @@ Todas as rotas exigem o header `x-api-key`. O `/health` tambem exige.
 | DELETE | `/:proto/:login`        | Remove a conta                |
 
 Protocolos: `ssh`, `vmess`, `vless`, `trojan`, `trgo`, `ss`, `ssr`,
-`wg`, `l2tp`, `pptp`, `sstp`, `grpc`.
+`wg`, `l2tp`, `pptp`, `sstp`, `grpc`, `openvpn`.
+
+### OpenVPN pela API
+
+O OpenVPN nao usa certificado por cliente: todos compartilham a mesma CA e a
+mesma chave `tls-crypt`, e a identidade e usuario/senha. Entao "criar conta"
+aqui e gravar o par em `/etc/openvpn/users.db` (via `ovpn-user`) e devolver o
+`.ovpn` pronto para importar.
+
+```bash
+curl -X POST -H "x-api-key: SUA_CHAVE" -H "Content-Type: application/json" \
+  -d '{"login":"cliente01","pass":"senha123","dias":30,"modo":"tcp"}' \
+  http://localhost:3101/openvpn
+```
+
+Resposta:
+
+```json
+{
+  "status": "SUCESSO",
+  "usuario": "cliente01",
+  "senha": "senha123",
+  "expiracao": "2027-01-07",
+  "ip": "157.245.230.230",
+  "dominio": "de.checker.mobi",
+  "config_b64": "<o .ovpn inteiro em base64>",
+  "modo": "tcp",
+  "url_tcp": "http://de.checker.mobi/tcp.ovpn",
+  "url_udp": "http://de.checker.mobi/udp.ovpn",
+  "url_ws": "http://de.checker.mobi/ws-ssl.ovpn"
+}
+```
+
+O campo `modo` aceita `tcp` (padrao, 1194), `udp` (2200), `udp53` (53) e `ws`
+(8081, OpenVPN sobre WebSocket). O `config_b64` e o `.ovpn` daquele modo, em
+base64, porque o arquivo tem blocos `<ca>` e `<tls-crypt>` multilinha que
+quebrariam o `split('|')` da API. Decodifique e entregue como arquivo.
+
+Os `url_*` sao os `.ovpn` genericos servidos pelo nginx em `/var/www/html`.
+Eles **nao** contem a senha: o cliente importa o arquivo e digita as
+credenciais devolvidas pela API.
+
+Testado de ponta a ponta em 08/12/2026: os 4 modos criados pela API
+conectaram de verdade e receberam IP nas redes certas (`tcp` 10.6.0.2,
+`udp` 10.7.0.2, `udp53` 10.66.66.2, `ws` 10.6.0.2), e senha errada foi
+rejeitada com `AUTH_FAILED`.
 
 ### Teste
 
 ```bash
 curl -H "x-api-key: SUA_CHAVE" http://localhost:3000/health
 curl -H "x-api-key: SUA_CHAVE" http://localhost:3000/ssh
+curl -H "x-api-key: SUA_CHAVE" http://localhost:3101/openvpn
 ```
 
 ### Observacao sobre o `config.json` do Xray

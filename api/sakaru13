@@ -1,0 +1,56 @@
+#!/bin/bash
+# sakaru13 - API wrapper for OpenVPN (non-interactive)
+#
+# O OpenVPN nao usa certificado por cliente: todos os clientes compartilham a
+# mesma CA e a mesma chave tls-crypt, e a identidade e usuario/senha. Entao
+# "criar conta" aqui e gravar o par em /etc/openvpn/users.db (via ovpn-user) e
+# devolver o .ovpn pronto para o cliente importar.
+#
+# Uso: sakaru13 <login> <senha> <dias> [tcp|udp|udp53|ws]
+# Saida: SUCESSO|login|senha|expiracao|ip|dominio|config_b64|modo|url_tcp|url_udp|url_ws
+export PATH="/usr/local/sbin:/usr/sbin:/usr/bin:/bin:$PATH"
+set -uo pipefail
+
+login="${1:-}"; pass="${2:-}"; dias="${3:-}"; modo="${4:-tcp}"
+
+[[ -z "$login" || -z "$pass" || -z "$dias" ]] && {
+    echo "ERRO|USO: sakaru13 <login> <senha> <dias> [tcp|udp|udp53|ws]"; exit 1; }
+[[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
+[[ ! "$pass" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|senha invalida"; exit 2; }
+[[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
+
+# O validador e o gerenciador vem do instalador media/openvpn.
+[[ -x /usr/local/sbin/ovpn-user ]] || {
+    echo "ERRO|OpenVPN nao instalado (falta /usr/local/sbin/ovpn-user)"; exit 3; }
+
+case "$modo" in
+    tcp|udp|udp53|ws) ;;
+    *) echo "ERRO|modo invalido (tcp, udp, udp53, ws)"; exit 2 ;;
+esac
+
+# Grava (ou troca a senha de) o usuario. A senha vai por argv para o ovpn-user,
+# que aplica PBKDF2 e nunca grava texto claro.
+saida=$(/usr/local/sbin/ovpn-user add "$login" "$pass" "$dias" 2>&1)
+case "$saida" in
+    OK\|*) ;;
+    ERRO\|*) echo "$saida"; exit 4 ;;
+    *) echo "ERRO|${saida:-falha ao criar usuario}"; exit 4 ;;
+esac
+
+exp_date=$(date -d "$dias days" +"%Y-%m-%d")
+IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || echo "157.245.230.230")
+DOMAIN="${DOMAIN:-de.checker.mobi}"
+
+case "$modo" in
+    tcp)   arq=/etc/openvpn/tcp.ovpn ;;
+    udp)   arq=/etc/openvpn/udp.ovpn ;;
+    udp53) arq=/etc/openvpn/udp53.ovpn ;;
+    ws)    arq=/etc/openvpn/ws-ssl.ovpn ;;
+esac
+[[ -f "$arq" ]] || { echo "ERRO|arquivo $arq nao encontrado"; exit 5; }
+
+# base64 em linha unica: o .ovpn tem blocos <ca> e <tls-crypt> multilinha, que
+# quebrariam o split('|') da API.
+cfg_b64=$(base64 -w0 "$arq" 2>/dev/null) || { echo "ERRO|falha ao ler $arq"; exit 5; }
+
+echo "SUCESSO|$login|$pass|$exp_date|$IP|$DOMAIN|$cfg_b64|$modo|http://$DOMAIN/tcp.ovpn|http://$DOMAIN/udp.ovpn|http://$DOMAIN/ws-ssl.ovpn"

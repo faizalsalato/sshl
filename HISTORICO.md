@@ -86,6 +86,34 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
       memoria (UUID valido no disco, rejeitado ate reiniciar). Detalhes na
       secao "Protocolos do Xray: os 8 caminhos testados".
 
+  28. **XHTTP em producao** - o transporte que o Xray usa para substituir
+      WebSocket e gRPC (os dois marcados deprecated). Tres inbounds VLESS
+      novos em 127.0.0.1: 10011 `/xhttp-one` (stream-one), 10013 `/xhttp-up`
+      (stream-up) e 10014 `/xhttp-pkt` (packet-up), com os mesmos clientes do
+      inbound WS. Os 8 caminhos antigos ficaram intactos: 11 inbounds no total.
+      O XHTTP nao faz upgrade de WebSocket, e HTTP normal com POST e GET no
+      mesmo path, entao o nginx precisa de `proxy_request_buffering off` e
+      `proxy_buffering off`, e **nao** de header `Upgrade`. Testado 3 de 3 em
+      producao e 9 de 9 em bancada (tres modos x h2c, TLS e h3/QUIC).
+
+  29. **OpenVPN: o "nao conecta" era autenticacao, nao certificado** - os tres
+      servidores estavam de pe, com NAT e certificado valido ate 2036, e o
+      cliente morria em `AUTH_FAILED`. Tres causas empilhadas: o plugin PAM so
+      autentica usuario do Linux (e o painel cria usuario que existe apenas no
+      `config.json` do Xray), `via-env` entrega senha vazia no OpenVPN 2.6
+      (tem que ser `via-file`), e a unit `openvpn-server@` roda com
+      `PrivateTmp=yes` (script em `/tmp` e invisivel). Substituido por base
+      propria em `/etc/openvpn/users.db` com `ovpn-auth` e `ovpn-user`.
+      Detalhes na secao "OpenVPN: por que nao conectava".
+
+  30. **API ganhou o endpoint de OpenVPN** - `POST /openvpn` cria a conta em
+      `/etc/openvpn/users.db` e devolve o `.ovpn` em base64, mais os links dos
+      `.ovpn` genericos. O wrapper e o `api/sakaru13`; o `server.js` passou a
+      ter 13 protocolos, e o `ovpn-user` ganhou `renew` e `check` para as rotas
+      de renovacao e consulta. Testado de ponta a ponta: os 4 modos (`tcp`,
+      `udp`, `udp53`, `ws`) criados pela API conectaram de verdade, com IP nas
+      redes certas, e senha errada foi rejeitada.
+
 ---
 
 ## 🔧 Correções Críticas (causa → solução)
@@ -432,6 +460,58 @@ que aparece no log e **historico**. A ultima ocorrencia e das 05:00 de
 ate 04/12/2036. A CA embutida nos cinco `.ovpn` bate, por fingerprint SHA-256,
 com a CA do servidor. Se o cliente ainda reclamar, ele esta com um `.ovpn`
 antigo em cache: baixe de novo.
+
+---
+
+## 🔌 API: o endpoint de OpenVPN
+
+O painel ja criava conta nos 12 protocolos por HTTP. O OpenVPN ficou de fora
+porque nao tem script `sakaru` proprio e porque a autenticacao dele nao e a
+mesma dos outros (nao ha certificado por cliente; a identidade e usuario/senha).
+
+**Como ficou.** O `api/sakaru13` e o wrapper, no mesmo formato dos outros:
+recebe `login senha dias [modo]` e devolve uma linha separada por `|`. O
+`server.js` ganhou a entrada `openvpn` no mapa de protocolos, e as rotas CRUD
+sairam de graca, porque sao geradas a partir desse mapa.
+
+| Metodo | Rota | O que faz |
+|--------|------|-----------|
+| POST | `/openvpn` | cria a conta e devolve o `.ovpn` |
+| GET | `/openvpn` | lista quem existe, com validade e status |
+| GET | `/openvpn/:login` | consulta uma conta |
+| POST | `/openvpn/:login/renew` | estende a validade (campo `dias`) |
+| DELETE | `/openvpn/:login` | remove da base |
+
+**Duas decisoes que valem explicar.**
+
+O `.ovpn` vai em **base64** (`config_b64`). O arquivo tem blocos `<ca>` e
+`<tls-crypt>` multilinha, e a API separa os campos por `|`; texto multilinha
+quebraria o parse. Base64 em linha unica resolve sem inventar um segundo
+formato de resposta.
+
+O `modo` escolhe qual `.ovpn` volta: `tcp` (1194), `udp` (2200), `udp53` (53)
+ou `ws` (8081, OpenVPN sobre WebSocket). O padrao e `tcp`. Alem do arquivo, a
+resposta traz `url_tcp`, `url_udp` e `url_ws`, que sao os `.ovpn` genericos
+servidos pelo nginx em `/var/www/html` — esses **nao** contem a senha, o cliente
+importa e digita as credenciais.
+
+**O `ovpn-user` cresceu por causa disso.** As rotas de renovar e consultar
+precisavam de operacoes que so existiam como `add` e `del`. Entraram `renew`
+(estende a validade sem mexer na senha) e `check` (devolve
+`OK|login|expira|status`). O `media/openvpn` ja instala a versao com os dois.
+
+**Teste de ponta a ponta, 08/12/2026.** Criei conta pela API nos quatro modos e
+conectei com as credenciais devolvidas:
+
+| Modo | Resultado | IP no tunel |
+|------|-----------|-------------|
+| `tcp` | tunel OK | 10.6.0.2 |
+| `udp` | tunel OK | 10.7.0.2 |
+| `udp53` | tunel OK | 10.66.66.2 |
+| `ws` | tunel OK | 10.6.0.2 |
+
+Senha errada devolveu `AUTH_FAILED`, como devia. As contas de teste foram
+removidas no fim; a base ficou so com o `teste2026`.
 
 ---
 

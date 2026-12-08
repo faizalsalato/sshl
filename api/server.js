@@ -83,6 +83,12 @@ const PROTOCOLS = {
   pptp:   { script: '/usr/bin/sakaru10',args: 'lpd', map: p => ({ status:p[0], usuario:p[1], senha:p[2], expiracao:p[3], ip:p[4] }) },
   sstp:   { script: '/usr/bin/sakaru11',args: 'lpd', map: p => ({ status:p[0], usuario:p[1], senha:p[2], expiracao:p[3], ip:p[4], dominio:p[5] }) },
   grpc:   { script: '/usr/bin/sakaru12',args: 'ld',  map: p => ({ status:p[0], usuario:p[1], uuid:p[2], expiracao:p[3], ip:p[4], dominio:p[5] }) },
+  // OpenVPN nao usa certificado por cliente: identidade e usuario/senha, e
+  // todos compartilham a mesma CA e a mesma chave tls-crypt. O 'm' no args
+  // pede o modo (tcp, udp, udp53, ws) e o sakaru13 devolve o .ovpn em base64,
+  // porque o arquivo tem blocos <ca> e <tls-crypt> multilinha que quebrariam
+  // o split('|').
+  openvpn:{ script: '/usr/bin/sakaru13',args: 'lpdm',map: p => ({ status:p[0], usuario:p[1], senha:p[2], expiracao:p[3], ip:p[4], dominio:p[5], config_b64:p[6], modo:p[7], url_tcp:p[8], url_udp:p[9], url_ws:p[10] }) },
 };
 
 // ──────────────────────────────────────────────
@@ -102,6 +108,12 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
       if (c === 'l') args.push(login);
       else if (c === 'p') { if (!ok(pass)) return res.status(400).json({ erro: 'senha invalida' }); args.push(pass); }
       else if (c === 'd') args.push(String(dd));
+      else if (c === 'm') {
+        // modo do OpenVPN: tcp (padrao), udp, udp53 ou ws
+        const m = (req.body||{}).modo || 'tcp';
+        if (!['tcp','udp','udp53','ws'].includes(m)) return res.status(400).json({ erro: 'modo invalido (tcp, udp, udp53, ws)' });
+        args.push(m);
+      }
     }
     run(cfg.script, args, res, cfg.map);
   });
@@ -130,6 +142,7 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
       pptp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets']],
       sstp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets']],
       grpc:  [delRange('###'),['systemctl','restart','xray']],
+      openvpn:[['/usr/local/sbin/ovpn-user','del',login]],
     };
     const queue = cmds[name] || [['echo','ok']];
     function execQueue(i) {
@@ -150,6 +163,14 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
       execFile('chage', ['-E', exp, login], (err) => {
         if (err) return res.status(500).json({ erro: 'Falha ao renovar' });
         res.json({ status:'SUCESSO', conta:login, nova_expiracao:exp });
+      });
+    } else if (name === 'openvpn') {
+      // Renova so a validade; a senha do cliente continua a mesma.
+      execFile('/usr/local/sbin/ovpn-user', ['renew', login, String(d)], { timeout: 10000 }, (err, out) => {
+        const p = (out||'').trim().split('|');
+        if (p[0] === 'ERRO') return res.status(400).json({ erro: p[1] || 'Erro' });
+        if (err || p[0] !== 'OK') return res.status(500).json({ erro: 'Falha ao renovar' });
+        res.json({ status:'SUCESSO', usuario:login, nova_expiracao:p[3] ? p[3].replace('expira=','') : exp });
       });
     } else {
       // For xray-based protocols, update the date in config
@@ -181,6 +202,14 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
         });
         res.json(users);
       });
+    } else if (name === 'openvpn') {
+      execFile('/usr/local/sbin/ovpn-user', ['list'], { timeout: 10000 }, (err, out) => {
+        const users = (out||'').trim().split('\n').slice(1).filter(Boolean).map(l => {
+          const c = l.trim().split(/\s+/);
+          return { usuario:c[0], expiracao:c[1]||'?', status:c[2]||'?' };
+        });
+        res.json(users);
+      });
     } else if (name === 'wg') {
       execFile('sh', ['-c', 'grep "^# " /etc/wireguard/wg0.conf | sed "s/^# //"'], (err, out) => {
         const users = out.trim().split('\n').filter(Boolean).map(l => {
@@ -207,6 +236,12 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
           const m = out.match(/Account expires.*: (.*)/);
           res.json({ usuario:login, existe:true, expiracao:m?m[1].trim():'never' });
         });
+      });
+    } else if (name === 'openvpn') {
+      execFile('/usr/local/sbin/ovpn-user', ['check', login], { timeout: 10000 }, (err, out) => {
+        const p = (out||'').trim().split('|');
+        if (p[0] !== 'OK') return res.json({ usuario:login, existe:false });
+        res.json({ usuario:login, existe:true, expiracao:p[2]||'never', status:p[3]||'?' });
       });
     } else {
       execFile('sh', ['-c', 'grep -q "'+login+'" /etc/xray/config.json 2>/dev/null && echo found || echo not'], (err, out) => {

@@ -190,6 +190,8 @@ cat > /usr/local/sbin/ovpn-user <<'OVPNUSER'
 
     ovpn-user add <login> <senha> [dias]
     ovpn-user passwd <login> <senha>
+    ovpn-user renew <login> <dias>
+    ovpn-user check <login>
     ovpn-user del <login>
     ovpn-user list
 """
@@ -289,6 +291,59 @@ def cmd_list():
     return 0
 
 
+def cmd_renew(login, dias):
+    """Estende a validade sem mexer na senha (a API usa isso no /renew)."""
+    if not login or not dias:
+        print('USO: ovpn-user renew <login> <dias>')
+        return 1
+    try:
+        n = int(dias)
+    except ValueError:
+        print('ERRO|dias invalido')
+        return 2
+    if n < 1 or n > 365:
+        print('ERRO|dias invalido (1-365)')
+        return 2
+    linhas = carregar()
+    i = achar(linhas, login)
+    if i < 0:
+        print('ERRO|usuario %s nao existe' % login)
+        return 3
+    p = linhas[i].split(':')
+    if len(p) < 4:
+        print('ERRO|registro corrompido')
+        return 4
+    exp = (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+    p[3] = exp
+    linhas[i] = ':'.join(p)
+    gravar(linhas)
+    print('OK|%s|renovado|expira=%s' % (login, exp))
+    return 0
+
+
+def cmd_check(login):
+    """Consulta um usuario. Saida: OK|login|expira|status  ou  ERRO|..."""
+    if not login:
+        print('USO: ovpn-user check <login>')
+        return 1
+    linhas = carregar()
+    i = achar(linhas, login)
+    if i < 0:
+        print('ERRO|usuario %s nao existe' % login)
+        return 3
+    p = linhas[i].split(':')
+    exp = p[3] if len(p) > 3 else 'never'
+    if exp == 'never':
+        st = 'ativo'
+    else:
+        try:
+            st = 'ativo' if datetime.date.fromisoformat(exp) >= datetime.date.today() else 'expirado'
+        except ValueError:
+            st = 'data invalida'
+    print('OK|%s|%s|%s' % (login, exp, st))
+    return 0
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -300,6 +355,11 @@ def main():
                        sys.argv[4] if len(sys.argv) > 4 else None)
     if c == 'passwd':
         return cmd_add(sys.argv[2], sys.argv[3], None)
+    if c == 'renew':
+        return cmd_renew(sys.argv[2] if len(sys.argv) > 2 else '',
+                         sys.argv[3] if len(sys.argv) > 3 else '')
+    if c == 'check':
+        return cmd_check(sys.argv[2] if len(sys.argv) > 2 else '')
     if c == 'del':
         return cmd_del(sys.argv[2] if len(sys.argv) > 2 else '')
     if c in ('list', 'ls'):
