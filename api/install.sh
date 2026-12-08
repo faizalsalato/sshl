@@ -105,9 +105,18 @@ fi
 log_ok "Dependencias instaladas"
 
 # 5. Criar arquivo .env
+# O limite de contas por IP fica aqui, para mudar sem editar codigo:
+#   LIMITE_CONTAS_POR_IP  quantas contas um IP pode criar na janela
+#   LIMITE_JANELA_HORAS   tamanho da janela, em horas
+#   LIMITE_ATIVO          0 desliga o limite
+#   LIMITE_ISENTOS        IPs ou faixas (CIDR) que nao contam, separados por virgula
 cat > "${API_DIR}/.env" << ENVEOF
 API_KEY=${API_KEY}
 API_PORT=${API_PORT}
+LIMITE_ATIVO=${LIMITE_ATIVO:-1}
+LIMITE_CONTAS_POR_IP=${LIMITE_CONTAS_POR_IP:-5}
+LIMITE_JANELA_HORAS=${LIMITE_JANELA_HORAS:-24}
+LIMITE_ISENTOS=${LIMITE_ISENTOS:-127.0.0.1,::1}
 ENVEOF
 chmod 600 "${API_DIR}/.env"
 log_ok "Arquivo .env criado"

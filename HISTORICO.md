@@ -114,6 +114,17 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
       `udp`, `udp53`, `ws`) criados pela API conectaram de verdade, com IP nas
       redes certas, e senha errada foi rejeitada.
 
+  31. **Limite de contas por IP na API** - cada `POST /:proto` bem-sucedido fica
+      registado com o IP de origem, e a partir do limite a API responde 429
+      antes de escrever nada. Janela deslizante (padrao 5 contas / 24h),
+      configuravel pelo `.env`, e apagar uma conta devolve a vaga. `GET /limite`
+      mostra a cota do IP que chama. Tres defeitos apareceram no caminho e
+      foram corrigidos junto: o node escutava em `0.0.0.0` (dava para forjar o
+      `X-Real-IP` chamando a 3101 direto), atras da Cloudflare todos os clientes
+      chegavam com o mesmo IP (o limite virava global), e o `/openvpn` dava 404
+      pela porta 80 porque o regex do nginx nao listava ele. Detalhes na secao
+      "Limite de contas por IP".
+
 ---
 
 ## 🔧 Correções Críticas (causa → solução)
@@ -512,6 +523,68 @@ conectei com as credenciais devolvidas:
 
 Senha errada devolveu `AUTH_FAILED`, como devia. As contas de teste foram
 removidas no fim; a base ficou so com o `teste2026`.
+
+---
+
+## 🚦 Limite de contas por IP
+
+O problema que motivou: a API aceitava criacao sem teto. Um IP podia criar
+quantas contas quisesse, e o `express-rate-limit` que ja existia limita
+requisicoes por 15 minutos, nao contas. Sao coisas diferentes: 200 requisicoes
+em 15 minutos ainda podem ser 200 contas.
+
+**Como funciona.** Cada `POST /:proto` bem-sucedido grava `{t, l}` (timestamp e
+login) sob o IP de origem, em `/var/lib/vpn-api/limites.json`. A janela e
+deslizante: so contam os registos das ultimas N horas, entao o IP volta a ter
+cota sozinho, sem cron. A checagem acontece **antes** de chamar o `sakaru*`, para
+nao criar a conta e so depois recusar. O registo so entra se a criacao devolveu
+`SUCESSO`.
+
+**Apagar devolve a vaga.** Sem isso, um cliente que errasse o login uma vez
+ficaria travado ate a janela passar, e o suporte nao teria o que fazer. O
+`DELETE /:proto/:login` remove o registo daquele login.
+
+**Configuracao** (no `.env`, sem tocar em codigo):
+
+| Variavel | Padrao | Para que serve |
+|----------|--------|----------------|
+| `LIMITE_CONTAS_POR_IP` | 5 | contas por IP na janela |
+| `LIMITE_JANELA_HORAS` | 24 | tamanho da janela |
+| `LIMITE_ATIVO` | 1 | 0 desliga |
+| `LIMITE_ISENTOS` | 127.0.0.1,::1 | IPs/CIDR que nao contam |
+
+**Tres defeitos que so apareceram porque o limite foi testado a serio.**
+
+O primeiro: o node escutava em `0.0.0.0:3101`, e a 3101 respondia de fora
+(`157.245.230.230:3101 -> 401`). Qualquer um chamava a API direto, mandava um
+`X-Real-IP` inventado e escapava do limite. Agora escuta em `127.0.0.1` e o
+header so vem do nginx.
+
+O segundo e o mais serio: **atras da Cloudflare, todos os clientes tinham o
+mesmo IP**. O dominio `api.checker.mobi` esta proxied, entao quem abre a conexao
+com o servidor e um IP da CF (`172.69.x`, `162.158.x`, `104.22.x` estao no access
+log). Sem tratamento, `$remote_addr` e sempre CF, o limite vira um limite
+**global** e o primeiro cliente a gastar a cota derrubaria todos os outros. A
+correcao e `media/nginx-cloudflare-realip.conf`: `set_real_ip_from` nas faixas
+publicadas da Cloudflare mais `real_ip_header CF-Connecting-IP`. O header so e
+aceito vindo dessas faixas, entao nao ha como forjar de fora.
+
+O terceiro: `/openvpn` devolvia **404 pela porta 80**. O regex de `api80.conf`
+listava 12 protocolos e esquecia o `openvpn`, entao o nginx caia no `location /`
+(arquivos estaticos). O endpoint existia e respondia na 3101, mas nao pela porta
+que o site usa. Corrigido, e o `limite` entrou na lista junto.
+
+**Teste, com IP ficticio.** Limite em 5, sete tentativas do mesmo IP:
+
+| Tentativa | Resultado |
+|-----------|-----------|
+| 1 a 5 | 200, com `contas_restantes` a descer 4, 3, 2, 1, 0 |
+| 6 e 7 | 429 `limite de contas por IP atingido` |
+
+Apagar uma conta e tentar de novo: 200. Outro IP na mesma hora: 200, cota
+propria. O caminho da Cloudflare foi testado simulando uma origem CF: o IP real
+e honrado, cada cliente recebe a sua cota, e o `CF-Connecting-IP` vindo de IP
+nao confiavel e ignorado.
 
 ---
 

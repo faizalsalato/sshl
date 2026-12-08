@@ -45,3 +45,7 @@ desktop.ini
 *.tmp
 *.swp
 *~
+
+# Estado do limite por IP da API (tem IPs de clientes, nao versionar)
+limites.json
+limites.json.tmp

@@ -328,6 +328,52 @@ conectaram de verdade e receberam IP nas redes certas (`tcp` 10.6.0.2,
 `udp` 10.7.0.2, `udp53` 10.66.66.2, `ws` 10.6.0.2), e senha errada foi
 rejeitada com `AUTH_FAILED`.
 
+### Limite de contas por IP
+
+Cada `POST /:proto` bem-sucedido é registado com o IP de origem e o login. Passando
+do limite, a API devolve **429** antes de escrever qualquer coisa.
+
+| Variável (`.env`) | Padrão | O que faz |
+|---|---|---|
+| `LIMITE_CONTAS_POR_IP` | `5` | quantas contas um IP cria na janela |
+| `LIMITE_JANELA_HORAS` | `24` | tamanho da janela, em horas |
+| `LIMITE_ATIVO` | `1` | `0` desliga o limite |
+| `LIMITE_ISENTOS` | `127.0.0.1,::1` | IPs ou faixas (CIDR) que não contam |
+
+A janela é deslizante: só contam as criações das últimas N horas. **Apagar uma
+conta devolve a vaga** — senão quem errasse o login uma vez ficava travado até a
+janela passar. O estado fica em `/var/lib/vpn-api/limites.json` (chmod 600, fora
+do repositório, porque tem IPs de clientes).
+
+`GET /limite` mostra a situação do IP que está a chamar:
+
+```json
+{"ip":"203.0.113.9","ativo":true,"isento":false,"limite":5,"janela_horas":24,"criadas":2,"restantes":3}
+```
+
+Resposta da criação traz `contas_restantes`, para o painel mostrar a cota sem
+precisar de outra chamada.
+
+**Três coisas que o limite exigiu arrumar, e que sem elas não funcionava:**
+
+1. **`trust proxy` / IP real.** O node escutava em `0.0.0.0`, então dava para
+   chamar a `3101` direto e forjar o `X-Real-IP`. Agora escuta só em
+   `127.0.0.1` e quem escreve o header é o nginx.
+2. **Cloudflare.** Com o domínio proxied, o nginx via só IPs da Cloudflare e
+   **todos os clientes viravam o mesmo IP** — o limite virava um limite global e
+   o primeiro a gastar a cota derrubava todos. Resolvido com
+   `media/nginx-cloudflare-realip.conf` (`set_real_ip_from` nas faixas da CF +
+   `real_ip_header CF-Connecting-IP`). O header só é aceito vindo dessas faixas,
+   então não dá para forjar por fora.
+3. **`/openvpn` dava 404 pela porta 80.** O regex de `api80.conf` não listava
+   `openvpn`: o nginx caía no `location /` (arquivos estáticos). Corrigido, e o
+   `limite` entrou na lista junto.
+
+Testado com IP fictício: 5 criações passam com o contador a descer (4, 3, 2, 1,
+0), a 6ª e a 7ª levam 429, apagar uma conta liberta a vaga, e outro IP tem cota
+própria. O caminho da Cloudflare foi testado simulando uma origem CF: o IP real
+é honrado e cada cliente recebe a sua cota.
+
 ### Teste
 
 ```bash

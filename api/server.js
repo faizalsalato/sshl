@@ -28,19 +28,134 @@
         }
         if (process.env[chave] === undefined) process.env[chave] = valor;
       }
-      break;
+      // Sem break: o primeiro arquivo que define uma chave ganha, mas as chaves
+      // que so existem num arquivo posterior (ex.: LIMITE_* em /opt/api-ssl)
+      // tambem entram. Com break, um .env antigo em api/.env mascarava o novo.
     } catch (e) { /* segue para o proximo */ }
   }
 })();
 
 const express = require('express');
 const { execFile } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const rateLimit = require('express-rate-limit');
 const app = express();
 app.use(express.json());
 
 const API_KEY = process.env.API_KEY;
 if (!API_KEY) { console.error('ERRO: API_KEY não definida'); process.exit(1); }
+
+// ──────────────────────────────────────────────
+// LIMITE DE CONTAS CRIADAS POR IP
+// ──────────────────────────────────────────────
+// Cada criacao bem-sucedida (POST /:proto) fica registada com o IP de origem e
+// o login. A janela e deslizante: so contam as criacoes das ultimas N horas.
+// Apagar uma conta devolve a vaga, senao quem errou o login uma vez ficava
+// travado ate a janela passar.
+//
+// O IP vem do header X-Real-IP, que o nginx escreve e sobrescreve sempre. Nao
+// se usa X-Forwarded-For porque o cliente pode forjar o primeiro valor dele.
+// O node escuta so em 127.0.0.1, entao ninguem fala com ele sem passar pelo
+// nginx, e o header e confiavel.
+//
+// ATRAS DA CLOUDFLARE: quando o dominio esta proxied (nuvem laranja), quem fala
+// com o nginx e um IP da Cloudflare, nao o cliente. Sem tratamento, TODOS os
+// clientes viram o mesmo IP e o limite derruba todo mundo junto. O nginx
+// resolve isso com set_real_ip_from (faixas da CF) + real_ip_header
+// CF-Connecting-IP, que reescreve o $remote_addr antes de virar X-Real-IP.
+// Aqui so resta ler o header.
+// Estado do limite em /var/lib, fora do repositorio: se ficasse ao lado do
+// server.js, um git add no servidor versionaria os IPs dos clientes.
+const ARQ_LIMITES = process.env.LIMITE_ARQUIVO || '/var/lib/vpn-api/limites.json';
+
+const LIMITE_ATIVO   = (process.env.LIMITE_ATIVO || '1') !== '0';
+const LIMITE_QTD     = Number(process.env.LIMITE_CONTAS_POR_IP || 5);
+const LIMITE_JANELA  = Number(process.env.LIMITE_JANELA_HORAS || 24);
+const LIMITE_ISENTOS = (process.env.LIMITE_ISENTOS || '127.0.0.1,::1')
+    .split(',').map(s => s.trim()).filter(Boolean);
+
+function ipv4ParaInt(ip) {
+    const p = String(ip).split('.').map(Number);
+    if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    return ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3];
+}
+
+function ipNaFaixa(ip, faixa) {
+    if (ip === faixa) return true;
+    if (!faixa.includes('/')) return false;
+    const partes = faixa.split('/');
+    const bits = Number(partes[1]);
+    const a = ipv4ParaInt(ip), b = ipv4ParaInt(partes[0]);
+    if (a === null || b === null || !Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+    const mascara = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
+    return (a & mascara) === (b & mascara);
+}
+
+function ipIsento(ip) { return LIMITE_ISENTOS.some(f => ipNaFaixa(ip, f)); }
+
+function ipDoCliente(req) {
+    const xr = req.headers['x-real-ip'];
+    if (typeof xr === 'string' && xr.trim()) return xr.trim();
+    return String(req.ip || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+}
+
+function janelaMs() { return LIMITE_JANELA * 3600 * 1000; }
+
+function lerLimites() {
+    try {
+        const d = JSON.parse(fs.readFileSync(ARQ_LIMITES, 'utf8'));
+        return (d && typeof d === 'object' && !Array.isArray(d)) ? d : {};
+    } catch (e) { return {}; }
+}
+
+function gravarLimites(d) {
+    try {
+        fs.mkdirSync(path.dirname(ARQ_LIMITES), { recursive: true, mode: 0o700 });
+        const tmp = ARQ_LIMITES + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(d), { mode: 0o600 });
+        fs.renameSync(tmp, ARQ_LIMITES);
+    } catch (e) { console.error('[limite] falha ao gravar: ' + e.message); }
+}
+
+// Devolve as criacoes ainda dentro da janela para aquele IP.
+function criadasNoPeriodo(ip) {
+    const agora = Date.now();
+    return (lerLimites()[ip] || []).filter(r => agora - r.t < janelaMs());
+}
+
+function registrarCriacao(ip, login) {
+    const d = lerLimites();
+    const agora = Date.now();
+    const lista = (d[ip] || []).filter(r => agora - r.t < janelaMs());
+    lista.push({ t: agora, l: login });
+    d[ip] = lista;
+    gravarLimites(d);
+}
+
+// Apagar uma conta liberta a vaga que ela ocupava.
+function liberarVaga(ip, login) {
+    const d = lerLimites();
+    const lista = d[ip];
+    if (!Array.isArray(lista) || !lista.length) return;
+    for (let i = lista.length - 1; i >= 0; i--) {
+        if (lista[i].l === login) { lista.splice(i, 1); break; }
+    }
+    d[ip] = lista;
+    gravarLimites(d);
+}
+
+// Checa o limite. Devolve {ok:true, restantes, usadas} ou {ok:false, ...}.
+function checarLimite(ip) {
+    if (!LIMITE_ATIVO || ipIsento(ip)) {
+        return { ok: true, restantes: null, usadas: criadasNoPeriodo(ip).length, isento: true };
+    }
+    const usadas = criadasNoPeriodo(ip).length;
+    if (usadas >= LIMITE_QTD) {
+        return { ok: false, usadas, limite: LIMITE_QTD, janela: LIMITE_JANELA };
+    }
+    return { ok: true, restantes: LIMITE_QTD - usadas, usadas, limite: LIMITE_QTD };
+}
 
 app.use(rateLimit({ windowMs: 15*60*1000, max: 200, message: { erro: 'Limite excedido' } }));
 app.use((req, res, next) => {
@@ -102,6 +217,20 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
     if (!ok(login)) return res.status(400).json({ erro: 'login invalido' });
     const dd = dias(d); if (!dd) return res.status(400).json({ erro: 'dias (1-365)' });
 
+    // Limite por IP. A checagem vem antes de qualquer escrita, para nao criar
+    // conta e so depois recusar. O registo so acontece se a criacao der certo.
+    const ip = ipDoCliente(req);
+    const lim = checarLimite(ip);
+    if (!lim.ok) {
+      return res.status(429).json({
+        erro: 'limite de contas por IP atingido',
+        limite: lim.limite,
+        criadas: lim.usadas,
+        janela_horas: lim.janela,
+        detalhe: 'apague uma conta para liberar vaga, ou tente de novo depois da janela'
+      });
+    }
+
     // Build args based on config pattern
     let args = [];
     for (const c of cfg.args) {
@@ -115,6 +244,16 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
         args.push(m);
       }
     }
+
+    // Embrulha o res para registrar a criacao apenas quando ela deu certo.
+    const resOriginal = res.json.bind(res);
+    res.json = (corpo) => {
+      if (corpo && corpo.status === 'SUCESSO') {
+        registrarCriacao(ip, login);
+        if (lim.restantes !== null) corpo.contas_restantes = Math.max(0, lim.restantes - 1);
+      }
+      return resOriginal(corpo);
+    };
     run(cfg.script, args, res, cfg.map);
   });
 
@@ -146,7 +285,11 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
     };
     const queue = cmds[name] || [['echo','ok']];
     function execQueue(i) {
-      if (i >= queue.length) return res.json({ status:'SUCESSO', usuario:login, mensagem:name+' deletado' });
+      if (i >= queue.length) {
+        // Conta removida com sucesso: devolve a vaga ao IP que a criou.
+        liberarVaga(ipDoCliente(req), login);
+        return res.json({ status:'SUCESSO', usuario:login, mensagem:name+' deletado' });
+      }
       execFile(queue[i][0], queue[i].slice(1), { timeout: 10000 }, () => execQueue(i+1));
     }
     execQueue(0);
@@ -254,12 +397,33 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
 
 // ── Health / Docs ──
 app.get('/health', (req, res) => res.json({ status:'ok', ts:new Date().toISOString() }));
+
+// Estado do limite para o IP que esta a chamar. Serve para o painel mostrar
+// "restam N contas" antes de o cliente tentar criar.
+app.get('/limite', (req, res) => {
+  const ip = ipDoCliente(req);
+  const lim = checarLimite(ip);
+  res.json({
+    ip,
+    ativo: LIMITE_ATIVO,
+    isento: !!lim.isento,
+    limite: LIMITE_QTD,
+    janela_horas: LIMITE_JANELA,
+    criadas: lim.usadas,
+    restantes: lim.restantes
+  });
+});
+
 app.get('/', (req, res) => res.json({
   api:'VPN API v2.1',
   protocolos:Object.keys(PROTOCOLS),
-  operacoes:['POST /:proto','DELETE /:proto/:login','POST /:proto/:login/renew','GET /:proto','GET /:proto/:login'],
-  auth:'Header: x-api-key'
+  operacoes:['POST /:proto','DELETE /:proto/:login','POST /:proto/:login/renew','GET /:proto','GET /:proto/:login','GET /limite'],
+  auth:'Header: x-api-key',
+  limite_por_ip: LIMITE_ATIVO ? (LIMITE_QTD + ' contas / ' + LIMITE_JANELA + 'h') : 'desligado'
 }));
 
+// Escuta so em loopback. Quem fala com o mundo e o nginx, que escreve o
+// X-Real-IP. Se o node escutasse em 0.0.0.0, qualquer um chamaria a 3101 direto
+// e forjaria o X-Real-IP para escapar do limite por IP.
 const PORT = process.env.API_PORT || 3000;
-app.listen(PORT, '0.0.0.0', () => console.log('[API] Porta '+PORT+' | '+Object.keys(PROTOCOLS).length+' protocolos | OK'));
+app.listen(PORT, '127.0.0.1', () => console.log('[API] Porta '+PORT+' | '+Object.keys(PROTOCOLS).length+' protocolos | limite '+LIMITE_QTD+'/'+LIMITE_JANELA+'h | OK'));
