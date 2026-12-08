@@ -345,6 +345,26 @@ conta devolve a vaga** — senão quem errasse o login uma vez ficava travado at
 janela passar. O estado fica em `/var/lib/vpn-api/limites.json` (chmod 600, fora
 do repositório, porque tem IPs de clientes).
 
+**Vale para os 13 protocolos, e a cota é uma só.** O limite é checado na rota
+`POST /:proto`, que é a mesma para `ssh`, `vmess`, `vless`, `trojan`, `trgo`,
+`ss`, `ssr`, `wg`, `l2tp`, `pptp`, `sstp`, `grpc` e `openvpn`. O contador é por
+IP, não por IP+protocolo: criar 3 SSH e 2 VMess do mesmo IP gasta as 5 vagas.
+Sem isso, bastava trocar de protocolo para criar sem teto.
+
+O limite vive **só na API**. Os scripts do menu (`addssh`, `addws`, `addvless`,
+`addtr`, `addss`, `trial*`, `sdo`) e os wrappers `sakaru*` continuam sem limite,
+porque são operação do dono do servidor, não caminho de cliente.
+
+**Dois limites diferentes, e a resposta diz qual bateu.** O `express-rate-limit`
+já existia e continua: 200 requisições por 15 minutos por IP, para conter rajada
+e força bruta. Ele não conta contas — 200 requisições podem ser 200 contas. Por
+isso as duas respostas 429 trazem `tipo`:
+
+| `tipo` | Significa | Espera |
+|---|---|---|
+| `requisicoes` | rajada, 200 chamadas em 15 min | 15 minutos |
+| `contas` | cota de contas do IP | a janela (24h), ou apagar uma conta |
+
 `GET /limite` mostra a situação do IP que está a chamar:
 
 ```json
@@ -373,6 +393,13 @@ Testado com IP fictício: 5 criações passam com o contador a descer (4, 3, 2, 
 0), a 6ª e a 7ª levam 429, apagar uma conta liberta a vaga, e outro IP tem cota
 própria. O caminho da Cloudflare foi testado simulando uma origem CF: o IP real
 é honrado e cada cliente recebe a sua cota.
+
+**Cobertura dos 13 protocolos.** Com a cota esgotada, os 13 (`ssh`, `vmess`,
+`vless`, `trojan`, `trgo`, `ss`, `ssr`, `wg`, `l2tp`, `pptp`, `sstp`, `grpc`,
+`openvpn`) devolvem 429 com `tipo: contas` — 13/13 barrados, 0 vazaram. Testado
+também o contrário: 5 protocolos diferentes do mesmo IP consomem as 5 vagas
+(4, 3, 2, 1, 0) e o 6º protocolo, mesmo sendo outro, leva 429. A cota é do IP,
+não do par IP+protocolo.
 
 ### Teste
 

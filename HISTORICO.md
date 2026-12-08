@@ -117,7 +117,14 @@ renomeado para **BLAYLOOK**, instalado localmente (sem depender do GitHub).
   31. **Limite de contas por IP na API** - cada `POST /:proto` bem-sucedido fica
       registado com o IP de origem, e a partir do limite a API responde 429
       antes de escrever nada. Janela deslizante (padrao 5 contas / 24h),
-      configuravel pelo `.env`, e apagar uma conta devolve a vaga. `GET /limite`
+      configuravel pelo `.env`, e apagar uma conta devolve a vaga. Cobre **os 13
+      protocolos com uma cota so**: o limite fica na rota `POST /:proto`, que e a
+      mesma para todos, e o contador e do IP, nao do par IP+protocolo - senao
+      bastava trocar de protocolo para criar sem teto. Vive **so na API**: os
+      scripts do menu e os wrappers `sakaru*` sao operacao do dono do servidor,
+      nao caminho de cliente. As duas respostas 429 agora trazem `tipo`
+      (`requisicoes` = rajada, 200/15min; `contas` = cota), senao nem o suporte
+      nem o cliente sabiam se esperavam 15 minutos ou 24 horas. `GET /limite`
       mostra a cota do IP que chama. Tres defeitos apareceram no caminho e
       foram corrigidos junto: o node escutava em `0.0.0.0` (dava para forjar o
       `X-Real-IP` chamando a 3101 direto), atras da Cloudflare todos os clientes
@@ -585,6 +592,24 @@ Apagar uma conta e tentar de novo: 200. Outro IP na mesma hora: 200, cota
 propria. O caminho da Cloudflare foi testado simulando uma origem CF: o IP real
 e honrado, cada cliente recebe a sua cota, e o `CF-Connecting-IP` vindo de IP
 nao confiavel e ignorado.
+
+**Cobertura: os 13 protocolos, com uma cota so.** O limite fica na rota
+`POST /:proto`, que serve os 13. Com a cota esgotada, todos os 13 devolvem 429
+com `tipo: contas`: 13/13 barrados, 0 vazaram. O teste inverso tambem passou:
+5 protocolos diferentes do mesmo IP gastam as 5 vagas (4, 3, 2, 1, 0) e o 6o
+protocolo, mesmo sendo outro, leva 429. O contador e do IP, nao do par
+IP+protocolo - sem isso bastava trocar de protocolo para criar sem teto.
+
+**O limite vive so na API.** Os scripts do menu (`addssh`, `addws`, `addvless`,
+`addtr`, `addss`, `trial*`, `sdo`) e os wrappers `sakaru*` continuam sem limite:
+sao operacao do dono do servidor, nao caminho de cliente.
+
+**Dois limites, e a resposta diz qual bateu.** O `express-rate-limit` que ja
+existia continua (200 requisicoes / 15 min por IP, contra rajada e forca bruta).
+Ele nao conta contas: 200 requisicoes podem ser 200 contas. Por isso as duas
+respostas 429 agora trazem `tipo` - `requisicoes` (espera 15 min) ou `contas`
+(espera a janela, ou apagar uma conta). Antes as duas diziam so "Limite
+excedido", e nem o suporte nem o cliente sabiam o que fazer.
 
 ---
 

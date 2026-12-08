@@ -157,7 +157,15 @@ function checarLimite(ip) {
     return { ok: true, restantes: LIMITE_QTD - usadas, usadas, limite: LIMITE_QTD };
 }
 
-app.use(rateLimit({ windowMs: 15*60*1000, max: 200, message: { erro: 'Limite excedido' } }));
+// Teto de requisicoes por IP, independente do limite de contas. Existe para
+// conter rajada e forca bruta, nao para contar contas: 200 chamadas em 15
+// minutos ainda podem ser 200 contas. A mensagem diz qual dos dois limites
+// bateu, senao o suporte nao sabe se espera 15 minutos ou 24 horas.
+app.use(rateLimit({
+  windowMs: 15*60*1000,
+  max: 200,
+  message: { erro: 'limite de requisicoes excedido', tipo: 'requisicoes', janela_minutos: 15, max: 200 }
+}));
 app.use((req, res, next) => {
     if (req.headers['x-api-key'] !== API_KEY) return res.status(401).json({ erro: 'Acesso negado' });
     next();
@@ -224,6 +232,7 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
     if (!lim.ok) {
       return res.status(429).json({
         erro: 'limite de contas por IP atingido',
+        tipo: 'contas',
         limite: lim.limite,
         criadas: lim.usadas,
         janela_horas: lim.janela,
