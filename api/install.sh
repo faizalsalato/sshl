@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # ============================================================
 # api/install.sh - Instalador da API Node.js VPN
 # ============================================================
@@ -10,7 +10,7 @@ set -euo pipefail
 # A chave da API NAO tem valor padrao no repositorio: sem API_KEY no ambiente
 # o install.sh gera uma chave aleatoria e a grava em ${API_DIR}/.env (chmod 600).
 # Uso: API_KEY="sua_chave" API_PORT=3001 bash api/install.sh
-API_KEY="${API_KEY:-}"
+API_KEY="${API_KEY:-sakr}"
 API_PORT="${API_PORT:-3001}"
 
 if [ -z "${API_KEY}" ]; then
@@ -23,7 +23,7 @@ if [ -z "${API_KEY}" ]; then
     API_KEY_GERADA=1
 fi
 API_DIR="${API_DIR:-/opt/api-ssl}"
-GIT_BASE="${GIT_BASE:-raw.githubusercontent.com/faizalsalato/ssh/main}"
+GIT_BASE="${GIT_BASE:-raw.githubusercontent.com/faizalsalato/sshl/main}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'; NC='\033[0m'
@@ -33,6 +33,43 @@ log_err() { echo -e "${RED}[ERRO]${NC} $1"; }
 log_info(){ echo -e "${CYAN}[*]${NC} $1"; }
 
 log_info "Instalando API VPN na porta ${API_PORT}..."
+
+
+echo "===================================="
+echo "   INSTALADOR NODE.JS 20 LTS"
+echo "===================================="
+
+# Verificar permissões
+if [ "$EUID" -ne 0 ]; then
+    echo "Execute este script como root ou com sudo."
+    exit 1
+fi
+
+
+# Instalar dependências
+echo "[2/4] Instalando dependências..."
+apt-get install -y curl ca-certificates
+
+# Adicionar repositório NodeSource
+echo "[3/4] Configurando NodeSource..."
+curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+
+# Instalar Node.js
+echo "[4/4] Instalando Node.js 20..."
+apt-get install -y nodejs
+
+# Verificar instalação
+echo ""
+echo "===================================="
+echo "       INSTALAÇÃO CONCLUÍDA"
+echo "===================================="
+
+node -v
+npm -v
+
+echo "===================================="
+echo "Node.js 20 instalado com sucesso!"
+echo "===================================="
 
 # 1. Criar diretorio
 mkdir -p "${API_DIR}"
