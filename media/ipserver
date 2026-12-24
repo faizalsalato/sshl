@@ -76,9 +76,13 @@ COMMIT
 :INPUT ACCEPT [18:1004]
 :POSTROUTING ACCEPT [79:4815]
 :OUTPUT ACCEPT [79:4815]
--A PREROUTING -i $interface -p udp -m udp --dport 53 -j REDIRECT --to-ports 5300
 -A POSTROUTING -s 10.8.0.0/24 -o $interface -j MASQUERADE
 -A POSTROUTING -s 20.8.0.0/24 -o $interface -j MASQUERADE
+# NAO ha REDIRECT 53->5300 aqui de proposito: a 53/udp pertence ao OpenVPN
+# (perfil udp53.ovpn). Um REDIRECT universal mandava os pacotes OpenVPN para
+# uma porta vazia e o tunel 53 nunca conectava. O SlowDNS, quando instalado,
+# monta a sua propria regra selectiva por formato de pacote (setup.sh, xt_u32),
+# que desvia so consultas DNS verdadeiras e deixa o OpenVPN passar.
 COMMIT
 # Completed on Tue Jul  4 23:37:53 2023
 
@@ -94,5 +98,9 @@ COMMIT
 # Completed on Tue Jul  4 23:37:53 2023
 END
 
+# O reload reconstroi as regras a partir de rules.v4 e por isso APAGA tudo o
+# que o OpenVPN tinha montado (NAT dos pools do tunel, portas de entrada): o
+# cliente passa a conectar sem receber dados. media/openvpn volta a aplicar o
+# seu NAT depois deste passo, no fim da instalacao.
 netfilter-persistent reload
 systemctl restart netfilter-persistent

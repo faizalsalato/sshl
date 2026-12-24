@@ -1483,6 +1483,22 @@ print_install "Instalando modulo do servidor SlowDNS"
     #             0x48... -> QDCOUNT nunca e 1, entao a regra NAO casa e o
     #             pacote segue para o socket do OpenVPN na 53.
     if [ "$sd_port" != "53" ]; then
+        # Antes de tudo: limpa REDIRECTs UNIVERSAIS 53 -> ${sd_port} (sem filtro
+        # de pacote) que instalacoes antigas possam ter deixado gravados. Essa
+        # regra manda tambem os pacotes OpenVPN para o dnstt e o tunel udp53
+        # deixa de conectar sem erro nenhum nos logs.
+        while iptables -t nat -C PREROUTING -p udp --dport 53 -j REDIRECT \
+              --to-ports "$sd_port" 2>/dev/null; do
+            iptables -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT \
+              --to-ports "$sd_port"
+            echo "    removido REDIRECT universal 53 -> ${sd_port} (roubava o OpenVPN)"
+        done
+        # idem em rules.v4, para sobreviver ao reboot
+        if [ -f /etc/iptables/rules.v4 ]; then
+            sed -i '\|--dport 53 -j REDIRECT --to-ports '"$sd_port"'|d' \
+                /etc/iptables/rules.v4
+        fi
+
         local U32='30&0x80000000=0x00000000&&32&0xFFFF0000=0x00010000&&34=0x00000000'
         if command -v iptables >/dev/null 2>&1; then
             # Remove regras equivalentes antigas para nao acumular
@@ -1753,6 +1769,22 @@ EOF
 chmod 600 /etc/msmtprc
 fetch_file "media/ipserver" "/etc/ipserver" && bash /etc/ipserver || true
 print_success "Backup Server"
+
+# /etc/ipserver termina com "netfilter-persistent reload", que reconstroi as
+# regras a partir de rules.v4 e APAGA o NAT que o OpenVPN tinha montado
+# (media/openvpn corre antes deste passo). Sem esse NAT o cliente conecta,
+# recebe PUSH_REPLY e a rota, mas nenhum byte sai: o sintoma e "conecta mas
+# nao passa dados". Reaplica o NAT dos pools do tunel depois do reload.
+for net in 10.6.0.0 10.7.0.0 10.66.66.0; do
+    iptables -t nat -C POSTROUTING -s "${net}/24" -o eth0 -j MASQUERADE 2>/dev/null \
+        || iptables -t nat -A POSTROUTING -s "${net}/24" -o eth0 -j MASQUERADE
+    iptables -C FORWARD -s "${net}/24" -j ACCEPT 2>/dev/null \
+        || iptables -A FORWARD -s "${net}/24" -j ACCEPT
+    iptables -C FORWARD -d "${net}/24" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
+        || iptables -A FORWARD -d "${net}/24" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+done
+netfilter-persistent save >/dev/null 2>&1 || true
+echo "    NAT dos tuneis OpenVPN reaplicado depois do ipserver reload"
 }
 
 clear
