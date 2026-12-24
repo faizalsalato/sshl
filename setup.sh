@@ -1028,9 +1028,9 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
     fetch_file "media/ws-extra.conf" "/etc/nginx/conf.d/ws-extra.conf" >/dev/null 2>&1
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
         sed -i "s/usa\.checker\.mobi/${domain}/g" /etc/nginx/conf.d/ws-extra.conf
-        # O nginx nao escuta a 8080: ela e DIRECTA do ws Go (REDIRECT do
-        # kernel para a 10015). As 8880/2082 sao do muxws (loopback) e as
-        # WSS (8443/2087/2096) + HTTPS sao do nginx.
+        # O nginx nao escuta a 8080 neste bloco: a porta tem conf proprio
+        # (api-ws8080.conf, gerado em ins_muxws). As 8880/2082 sao do muxws
+        # (loopback) e as WSS (8443/2087/2096) + HTTPS sao do nginx.
         init_ports
         sed -i -E "s/^([[:space:]]*)listen 8080;\$/\1listen 127.0.0.1:10080;/" /etc/nginx/conf.d/ws-extra.conf
         sed -i -E "s/^([[:space:]]*)listen 8443 ssl;/\1listen ${P_WSS} ssl;/"  /etc/nginx/conf.d/ws-extra.conf
@@ -1250,9 +1250,9 @@ else
     cp -f cert.pem /etc/noobzvpns/
     cp -f key.pem /etc/noobzvpns/
     cp -f config.json /etc/noobzvpns/
-    # A 8080 e DIRECTA do ws Go (REDIRECT -> 10015 -> dropbear). O
-    # noobzvpns sai para a porta escolhida em verificar_portas para nao
-    # disputar a porta.
+    # A 8080 e o vhost proprio do nginx (api-ws8080.conf -> ws Go 10015 ->
+    # dropbear). O noobzvpns sai para a porta escolhida em verificar_portas
+    # para nao disputar a porta.
     init_ports
     if [ -f /etc/noobzvpns/config.json ]; then
         python3 - <<PYEOF 2>/dev/null || sed -i 's/"tcp_std": \[[^]]*\]/"tcp_std": [${P_NOOBZ}]/' /etc/noobzvpns/config.json
@@ -1744,8 +1744,8 @@ print_success "Fail2ban instalado"
 }
 
 # Mux das portas WebSocket (8880, 2082): aceita SSH puro, CONNECT e WebSocket
-# no mesmo porto. A 8080 NAO passa por aqui: e DIRECTA do ws Go (REDIRECT do
-# kernel para a 10015).
+# no mesmo porto. A 8080 NAO passa por aqui: e o vhost proprio do nginx
+# (api-ws8080.conf -> ws Go 10015).
 #
 # O nginx responde 400 Bad Request para tudo que nao e HTTP valido: banner SSH
 # cru, CONNECT (o nginx open source nao faz tunel de proxy) e binario. Era o
@@ -1766,12 +1766,13 @@ function ins_muxws(){
     # A 143 e do dropbear puro: o ws143.py foi removido de proposito (o cliente
     # SSH/WS usa a 8080). Aqui fica apenas a limpeza de instalacoes antigas.
 
-    # A 8080 volta a ser DIRECTA do ws Go: REDIRECT do kernel 8080 -> 10015
-    # (cliente -> 8080 -> ws Go -> dropbear, sem nginx no meio).
+    # A 8080 tem o SEU proprio conf no nginx: vhost publico na porta P_WS que
+    # faz proxy para o ws Go na 10015 (mesmo formato do ws143 antigo, so que
+    # para o `ws`). Sem REDIRECT do kernel: a porta e do nginx.
     init_ports
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
-        # Se uma versao anterior tinha deixado a 8080 publica no nginx, volta
-        # para o loopback: a porta e do REDIRECT direto do ws Go.
+        # Instalações antigas: a 8080 pública volta ao loopback (o bloco novo
+        # abaixo passa a trata-la) e 8880/2082 continuam do muxws.
         sed -i -E 's/^[[:space:]]*listen 8080;$/    listen 127.0.0.1:10080;/' \
             /etc/nginx/conf.d/ws-extra.conf
         sed -i 's/^[[:space:]]*listen 8880;$/    listen 127.0.0.1:10880;/' \
@@ -1794,10 +1795,9 @@ function ins_muxws(){
             iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
     done
 
-    # A 8080 volta a ser DIRECTA do ws Go: REDIRECT do kernel para a 10015
-    # (cliente -> 8080 -> ws Go -> dropbear, sem nginx no meio). Isto so e
-    # seguro com o noobzvpns fora da 8080 (forcado para P_NOOBZ mais acima);
-    # era isso que partia o desenho antes.
+    # A 8080 e do nginx (vhost proprio no bloco que se segue): remove o
+    # REDIRECT do kernel para a 10015, que era o desenho antigo e bloqueava
+    # o nginx de usar a porta.
     while iptables -t nat -C PREROUTING -p tcp --dport "$P_WS" \
         -j REDIRECT --to-ports 10015 2>/dev/null; do
         iptables -t nat -D PREROUTING -p tcp --dport "$P_WS" \
@@ -1808,13 +1808,38 @@ function ins_muxws(){
         iptables -t nat -D OUTPUT -p tcp --dport "$P_WS" \
             -j REDIRECT --to-ports 10015
     done
-    iptables -t nat -A PREROUTING -p tcp --dport "$P_WS" \
-        -j REDIRECT --to-ports 10015
-    iptables -t nat -A OUTPUT -p tcp --dport "$P_WS" \
-        -j REDIRECT --to-ports 10015
-    echo "    redirect ${P_WS} -> 10015/tcp: ativo (ws Go direto)"
-    # Persistir: sem isto o redirect morre num reboot.
     netfilter-persistent save >/dev/null 2>&1 || true
+
+    # vhost proprio da 8080: WebSocket/CONNECT cru para o ws Go na 10015.
+    # Mesmo formato do ws143 que existiu na 143: proxy_http_version 1.1,
+    # timeouts longos, headers de IP real.
+    cat > /etc/nginx/conf.d/api-ws8080.conf << NGINXWS8080
+# Porta ${P_WS}: proxy WebSocket do SSH (ws Go 10015 -> dropbear 109).
+# Gerado pelo setup.sh (ins_muxws). Nao editar a mao: o setup reescreve.
+server {
+    listen ${P_WS};
+    server_name _;
+
+    location / {
+        proxy_http_version 1.1;
+        proxy_redirect off;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_pass http://127.0.0.1:10015;
+    }
+}
+NGINXWS8080
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx >/dev/null 2>&1 || service nginx reload >/dev/null 2>&1 || true
+        echo "    nginx: vhost ${P_WS} -> 127.0.0.1:10015 (ws Go)"
+    else
+        echo "    AVISO: nginx -t falhou; o vhost ${P_WS} nao foi aplicado"
+    fi
 
     # O ws8080 (Python) existiu por um tempo e nao e mais usado.
     systemctl stop ws8080 >/dev/null 2>&1 || true
@@ -1845,7 +1870,7 @@ function ins_muxws(){
     systemctl restart muxws >/dev/null 2>&1 || true
 
     if systemctl is-active --quiet muxws; then
-        print_success "muxws em ${P_WS2} e ${P_WS3}; ${P_WS} e o ws Go direto (REDIRECT); 143 e do dropbear puro"
+        print_success "muxws em ${P_WS2} e ${P_WS3}; ${P_WS} e vhost proprio do nginx (-> 10015); 143 e do dropbear puro"
     else
         print_error "muxws nao subiu"
         return 1
