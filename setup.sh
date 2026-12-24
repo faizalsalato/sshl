@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 Green="\e[92;1m"
 RED="\033[31m"
 YELLOW="\033[33m"
@@ -1629,6 +1629,29 @@ fi
 print_success "Dropbear (109 e 143; a 143 e SSH puro)"
 }
 
+# ---------------------------------------------------------------------------
+# API Node.js do gerenciador
+# ----------------------------------------------------------------------------
+# Roda o api/install.sh local (Node, deps, PM2, /opt/api-ssl) com a porta
+# escolhida em verificar_portas (P_API) e o dominio ja definido no setup.
+# API_KEY sem valor por padrao: se nao vier no ambiente, o install.sh gera
+# uma chave aleatoria e grava em /opt/api-ssl/.env.
+# ---------------------------------------------------------------------------
+function ins_api(){
+clear
+print_install "Instalando API do gerenciador (Node.js + PM2)"
+init_ports
+# Evita o read do dominio do install.sh: passagem explicita via env.
+export DOMAIN="${DOMAIN:-}"
+export API_PORT="${P_API}"
+export API_KEY="${API_KEY:-}"
+if [ -n "${DOMAIN}" ]; then
+    export EMAIL_SSL="${EMAIL_SSL:-admin@${DOMAIN}}"
+fi
+# run_file copia api/install.sh do pacote local (ou do REPO) para /tmp.
+run_file "api/install.sh"
+}
+
 clear
 function ins_vnstat(){
 clear
@@ -2288,37 +2311,38 @@ clear
     echo "=============================================================="
     echo ""
 
-    step "1/31  Preparacao inicial do sistema"        first_setup
-    step "2/31  Verificar se o servidor esta em uso"  preparar_servidor_em_uso
-    step "3/31  Verificar portas em uso"              verificar_portas
-    step "4/31  Nginx"                               nginx_install
-    step "5/31  Pacotes base"                        base_package
-    step "6/31  Speedtest Ookla"                     install_speedtest_ookla
-    step "7/31  Diretorios do Xray"                  make_folder_xray
-    step "8/31  Definir dominio"                     pasang_domain
-    step "9/31  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
-    step "10/31 Certificado SSL (Let's Encrypt)"     pasang_ssl
-    step "11/31 Core Xray"                           install_xray
-    step "12/31 Servidor SSH"                        ssh
-    step "13/31 UDP Mini"                            udp_mini
-    step "14/31 SlowDNS (dnstt)"                     ssh_slow
-    step "15/31 DNS do SlowDNS (Cloudflare)"         slowdns_dns
-    step "16/31 Configuracao do SSHD"                ins_SSHD
-    step "17/31 Dropbear"                            ins_dropbear
-    step "18/31 Mux das portas WS (SSH + CONNECT)"   ins_muxws
-    step "19/31 Stunnel4"                            ins_stunnel
-    step "20/31 SSLH"                                ins_sslh
-    step "21/31 Squid (desativar)"                   ins_squid
-    step "22/31 Vnstat"                              ins_vnstat
-    step "23/31 OpenVPN"                             ins_openvpn
-    step "24/31 OpenVPN UDP 53"                      ins_openvpn_udp53
-    step "25/31 Backup automatico"                   ins_backup
-    step "26/31 Swap"                                ins_swab
-    step "27/31 Epro (limite de IP)"                 ins_epro
-    step "28/31 Reiniciar servicos"                  ins_restart
-    step "29/31 Menu"                                menu
-    step "30/31 Profile"                             profile
-    step "31/31 Servicos no boot"                    enable_services
+    step "1/32  Preparacao inicial do sistema"        first_setup
+    step "2/32  Verificar se o servidor esta em uso"  preparar_servidor_em_uso
+    step "3/32  Verificar portas em uso"              verificar_portas
+    step "4/32  Nginx"                               nginx_install
+    step "5/32  Pacotes base"                        base_package
+    step "6/32  Speedtest Ookla"                     install_speedtest_ookla
+    step "7/32  Diretorios do Xray"                  make_folder_xray
+    step "8/32  Definir dominio"                     pasang_domain
+    step "9/32  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
+    step "10/32 Certificado SSL (Let's Encrypt)"     pasang_ssl
+    step "11/32 Core Xray"                           install_xray
+    step "12/32 Servidor SSH"                        ssh
+    step "13/32 UDP Mini"                            udp_mini
+    step "14/32 SlowDNS (dnstt)"                     ssh_slow
+    step "15/32 DNS do SlowDNS (Cloudflare)"         slowdns_dns
+    step "16/32 Configuracao do SSHD"                ins_SSHD
+    step "17/32 Dropbear"                            ins_dropbear
+    step "18/32 Mux das portas WS (SSH + CONNECT)"   ins_muxws
+    step "19/32 Stunnel4"                            ins_stunnel
+    step "20/32 SSLH"                                ins_sslh
+    step "21/32 Squid (desativar)"                   ins_squid
+    step "22/32 Vnstat"                              ins_vnstat
+    step "23/32 OpenVPN"                             ins_openvpn
+    step "24/32 OpenVPN UDP 53"                      ins_openvpn_udp53
+    step "25/32 Backup automatico"                   ins_backup
+    step "26/32 Swap"                                ins_swab
+    step "27/32 Epro (limite de IP)"                 ins_epro
+    step "28/32 API do gerenciador (Node + PM2)"     ins_api
+    step "29/32 Reiniciar servicos"                  ins_restart
+    step "30/32 Menu"                                menu
+    step "31/32 Profile"                             profile
+    step "32/32 Servicos no boot"                    enable_services
 
     # Resumo: quantas etapas passaram e quais falharam. O setup NAO para por
     # causa de uma etapa com erro, mas quem instalou precisa saber o que ficou
