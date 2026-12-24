@@ -1575,8 +1575,17 @@ chmod +x /etc/default/dropbear
 # A porta do dropbear vem de verificar_portas.
 init_ports
 sed -i -E "s/^DROPBEAR_PORT=.*/DROPBEAR_PORT=${P_DROPBEAR}/" /etc/default/dropbear
-# A 143 e do dropbear puro: SSH direto (sem mux nem proxy WS). O dropbear
-# escuta na 109 e, com o -p 143 abaixo, tambem na 143.
+# A 143 e do dropbear puro: SSH direto (sem mux nem proxy WS).
+# ATENCAO: nos pacotes Debian/Ubuntu o dropbear.service usa
+#   ExecStart=/usr/sbin/dropbear ... $DROPBEAR_ARGS
+# e ignora DROPBEAR_PORT/DROPBEAR_EXTRA_ARGS. Sem DROPBEAR_ARGS o dropbear
+# tenta a 22, onde o OpenSSH ja esta -> "address already in use", exit 1 em
+# ~2ms (sintoma classico em servidor novo). Por isso o -p 109 e o -p 143
+# vao DENTRO do DROPBEAR_ARGS, que funciona em todos os units.
+sed -i -E "s|^DROPBEAR_ARGS=.*|DROPBEAR_ARGS=\"-p ${P_DROPBEAR} -p 143\"|" /etc/default/dropbear
+grep -q '^DROPBEAR_ARGS=' /etc/default/dropbear 2>/dev/null || \
+    echo "DROPBEAR_ARGS=\"-p ${P_DROPBEAR} -p 143\"" >> /etc/default/dropbear
+# Mantem o EXTRA_ARGS sincronizado para units que ainda o usem.
 sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS="-p 143"|' /etc/default/dropbear
 # LIMPEZA ANTES do restart: numa reinstalacao os servicos antigos da 143
 # (ws143.py, mux143, ws-143) ainda estao a correr e seguram a porta. Isso
@@ -1589,12 +1598,23 @@ for svc in ws143 mux143 ws-143 ws8080; do
 done
 systemctl daemon-reload >/dev/null 2>&1 || true
 # Se a 143 continuar ocupada (outro processo desconhecido), nao mata o
-# dropbear todo: tira o -p 143 e deixa-o subir so na 109.
+# dropbear todo: tira o -p 143 e deixa-o subir so na porta principal.
 if ss -tlnH 2>/dev/null | grep -qE "[:.]143[[:space:]]"; then
     owner=$(port_owner 143 tcp)
-    echo -e "${YELLOW} porta 143 ocupada (${owner}); dropbear sobe so na 109${NC}"
+    echo -e "${YELLOW} porta 143 ocupada (${owner}); dropbear sobe so na ${P_DROPBEAR}${NC}"
     sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS=""|' /etc/default/dropbear
+    sed -i -E "s|^DROPBEAR_ARGS=.*|DROPBEAR_ARGS=\"-p ${P_DROPBEAR}\"|" /etc/default/dropbear
 fi
+# As hostkeys tem de existir antes do arranque. Nos units novos isso e feito
+# pelo dropbear-keygen.service (-R), mas units mais antigos apenas falhavam
+# em silêncio se a key faltasse. Gerar nunca custa demais.
+mkdir -p /etc/dropbear
+[ -f /etc/dropbear/dropbear_ecdsa_host_key ] || \
+    dropbearkey -t ecdsa -f /etc/dropbear/dropbear_ecdsa_host_key >/dev/null 2>&1 || true
+[ -f /etc/dropbear/dropbear_ed25519_host_key ] || \
+    dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1 || true
+[ -f /etc/dropbear/dropbear_rsa_host_key ] || \
+    dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key >/dev/null 2>&1 || true
 iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
     iptables -I INPUT -p tcp --dport 143 -j ACCEPT
 netfilter-persistent save >/dev/null 2>&1 || true
