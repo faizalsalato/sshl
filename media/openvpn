@@ -625,7 +625,10 @@ cp -f /etc/openvpn/ws-ssl.ovpn /etc/openvpn/ssl.ovpn
 
 mkdir -p /var/www/html
 cp -f /etc/openvpn/*.ovpn /var/www/html/ 2>/dev/null
+# Os .ovpn saem com chmod 600 acima; sem isto o nginx nao os serve (403).
+chmod 644 /var/www/html/*.ovpn 2>/dev/null
 cd /var/www/html && zip -q Kyt-Project.zip tcp.ovpn udp.ovpn udp53.ovpn ssl.ovpn ws-ssl.ovpn >/dev/null 2>&1
+chmod 644 /var/www/html/Kyt-Project.zip 2>/dev/null
 log "configs em /etc/openvpn/ e /var/www/html/"
 
 #------------------------------------------------------------------------------
