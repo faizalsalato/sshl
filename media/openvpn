@@ -588,12 +588,19 @@ fi
 # (verify-client-cert none). O que vai embutido e a CA e a chave tls-crypt,
 # que sao as mesmas para todos os clientes.
 write_client() {
-    local proto="$1" port="$2" out="$3"
+    local proto="$1" port="$2" out="$3" extra="$4"
     {
         echo "client"
         echo "dev tun"
         echo "proto $proto"
-        echo "remote $HOST $port"
+        # "tcp-client": sem isto o OpenVPN tenta o handshake HTTP logo na porta
+        # TCP do servidor e falha com "TLS Error: unknown opcode op=0" (vimos
+        # isto no log do servidor com um cliente real).
+        if [ -n "$extra" ]; then
+            echo "remote $HOST $port $extra"
+        else
+            echo "remote $HOST $port"
+        fi
         echo "resolv-retry infinite"
         echo "nobind"
         echo "persist-key"
@@ -614,13 +621,13 @@ write_client() {
 }
 
 info "Gerando configs de cliente..."
-write_client tcp "$PORT_TCP" /etc/openvpn/tcp.ovpn
+write_client tcp "$PORT_TCP" /etc/openvpn/tcp.ovpn "tcp-client"
 write_client udp "$PORT_UDP" /etc/openvpn/udp.ovpn
 write_client udp "$PORT_DNS" /etc/openvpn/udp53.ovpn
 # 8081 e o nginx stream que chega na 1194 (OpenVPN "over WS" na documentacao).
 # A 443 e do SSLH/nginx (TLS -> xray), nao do OpenVPN: apontar um .ovpn para la
 # so gera confusao, porque o handshake nunca chega ao OpenVPN.
-write_client tcp 8081 /etc/openvpn/ws-ssl.ovpn
+write_client tcp 8081 /etc/openvpn/ws-ssl.ovpn "tcp-client"
 cp -f /etc/openvpn/ws-ssl.ovpn /etc/openvpn/ssl.ovpn
 
 mkdir -p /var/www/html
