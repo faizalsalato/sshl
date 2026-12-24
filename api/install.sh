@@ -253,7 +253,7 @@ NGINXEOF
         return 1
     fi
 
-    # 7c. HTTPS com certbot (melhor esforco: se falhar, fica so HTTP)
+    # 7c. HTTPS com Let's Encrypt (melhor esforco: se falhar, fica so HTTP)
     # Encontra o certbot: snap, apt, ou instala pelo apt se faltar. O caminho
     # fixo /snap/bin/certbot falhava em servers com certbot do apt.
     local CERTBOT=""
@@ -266,16 +266,77 @@ NGINXEOF
         DEBIAN_FRONTEND=noninteractive apt-get install -y certbot python3-certbot-nginx >/dev/null 2>&1 || true
         command -v certbot >/dev/null 2>&1 && CERTBOT="$(command -v certbot)"
     fi
-    if [ -n "${CERTBOT}" ]; then
-        log_info "Verificando certificado SSL para ${DOMAIN}..."
+    # Emite o certificado Let's Encrypt: 1) plugin nginx (edita o site e
+    # faz --redirect); se falhar (Cloudflare proxied, porta 80 ocupada por
+    # outro vhost, ...) 2) standalone na porta 80 com o nginx parado
+    # momentaneamente.
+    issue_cert() {
         if [ ! -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
             EMAIL_SSL="${EMAIL_SSL:-admin@${DOMAIN}}"
-            "${CERTBOT}" --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL_SSL}" --redirect 2>&1 | tail -2 \
-                && log_ok "Certificado SSL emitido e renovacao automatica configurada" \
-                || log_info "Certbot falhou (DNS ainda nao aponta para este servidor?). HTTP continua funcionando."
-        else
-            log_ok "Certificado SSL ja existe para ${DOMAIN}"
+            log_info "Emitindo certificado Let's Encrypt para ${DOMAIN} (plugin nginx)..."
+            "${CERTBOT}" --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL_SSL}" --redirect >/dev/null 2>&1 \
+                && { log_ok "Certificado SSL emitido e renovacao automatica configurada"; return 0; }
+            log_info "Plugin nginx falhou; a tentar standalone (Let's Encrypt)..."
+            systemctl stop nginx >/dev/null 2>&1 || true
+            "${CERTBOT}" certonly --standalone -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL_SSL}" >/dev/null 2>&1
+            systemctl start nginx >/dev/null 2>&1 || true
+            if [ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
+                # O cert saiu mas o nginx nao foi tocado pelo certbot: o
+                # install.sh escreve o bloco 443 a mao (renovacao continua
+                # a ser feita pelo certbot, que ja deixou o timer/cron).
+                cat > /etc/nginx/conf.d/api-ssl.conf << NGINX443
+server {
+    listen 80;
+    server_name ${D_SN} _;
+    client_max_body_size 2M;
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_pass http://127.0.0.1:${API_PORT};
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+    }
+}
+server {
+    listen 443 ssl;
+    server_name ${D_SN} _;
+    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 2M;
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_pass http://127.0.0.1:${API_PORT};
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+    }
+}
+NGINX443
+                if nginx -t >/dev/null 2>&1; then
+                    systemctl reload nginx >/dev/null 2>&1 || service nginx reload >/dev/null 2>&1 || true
+                    log_ok "Certificado Let's Encrypt emitido (standalone) e 443 configurado"
+                    return 0
+                else
+                    log_err "Certificado emitido mas config 443 invalida; HTTP continua."
+                    return 1
+                fi
+            fi
+            log_info "Let's Encrypt falhou tambem em standalone (DNS nao aponta? porta 80 bloqueada?). HTTP continua funcionando."
+            return 1
         fi
+        log_ok "Certificado SSL ja existe para ${DOMAIN}"
+        return 0
+    }
+    if [ -n "${CERTBOT}" ]; then
+        log_info "Verificando certificado SSL para ${DOMAIN}..."
+        issue_cert || true
     else
         log_info "Nao foi possivel instalar o certbot: sem HTTPS automatico. Instale e rode:"
         log_info "  certbot --nginx -d ${DOMAIN}"
