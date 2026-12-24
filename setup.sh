@@ -1578,12 +1578,34 @@ sed -i -E "s/^DROPBEAR_PORT=.*/DROPBEAR_PORT=${P_DROPBEAR}/" /etc/default/dropbe
 # A 143 e do dropbear puro: SSH direto (sem mux nem proxy WS). O dropbear
 # escuta na 109 e, com o -p 143 abaixo, tambem na 143.
 sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS="-p 143"|' /etc/default/dropbear
+# LIMPEZA ANTES do restart: numa reinstalacao os servicos antigos da 143
+# (ws143.py, mux143, ws-143) ainda estao a correr e seguram a porta. Isso
+# faz o dropbear morrer a "address already in use" (exit 1 em ~2ms).
+# O ins_muxws tambem limpa, mas ele so corre na etapa 18 -- depois daqui.
+for svc in ws143 mux143 ws-143 ws8080; do
+    systemctl stop "$svc" >/dev/null 2>&1 || true
+    systemctl disable "$svc" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/${svc}.service"
+done
+systemctl daemon-reload >/dev/null 2>&1 || true
+# Se a 143 continuar ocupada (outro processo desconhecido), nao mata o
+# dropbear todo: tira o -p 143 e deixa-o subir so na 109.
+if ss -tlnH 2>/dev/null | grep -qE "[:.]143[[:space:]]"; then
+    owner=$(port_owner 143 tcp)
+    echo -e "${YELLOW} porta 143 ocupada (${owner}); dropbear sobe so na 109${NC}"
+    sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS=""|' /etc/default/dropbear
+fi
 iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
     iptables -I INPUT -p tcp --dport 143 -j ACCEPT
 netfilter-persistent save >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl restart dropbear 2>/dev/null || true
 systemctl status dropbear --no-pager -l 2>/dev/null | head -8 || true
+# Diagnostico: se falhou, mostra o motivo real do journal.
+if ! systemctl is-active --quiet dropbear 2>/dev/null; then
+    echo -e "${RED} dropbear falhou; ultimas linhas do journal:${NC}"
+    journalctl -u dropbear -n 5 --no-pager 2>/dev/null || true
+fi
 print_success "Dropbear (109 e 143; a 143 e SSH puro)"
 }
 
