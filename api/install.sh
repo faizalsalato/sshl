@@ -114,7 +114,7 @@ for n in "" 2 3 4 5 6 7 8 9 10 11 12 13; do
     fi
 done
 if [ "$SAKARU_FALTANDO" -eq 1 ]; then
-    log_err "Alguns wrappers sakaru* nao foram instalados — a API vai falhar nesses protocolos."
+    log_err "Alguns wrappers sakaru* nao foram instalados â€” a API vai falhar nesses protocolos."
 else
     log_ok "13 wrappers sakaru* instalados em /usr/bin"
 fi
@@ -207,25 +207,15 @@ setup_nginx() {
         log_ok "nginx instalado"
     fi
 
-    # 7b. Escrever o site. server_name inclui o dominio pedido, o dominio sem
-    # o primeiro label (api.usa.checker.mobi -> usa.checker.mobi -> checker.mobi)
-    # e o "_" final: sem isto, um pedido com Host diferente cai no site default
-    # do nginx e devolve 403 (sintoma tipico atras de Cloudflare ou ao usar o
-    # IP direto do host raiz).
-    # A lista e montada com espacos de separacao, sem campos vazios.
+    # 7b. Escrever o site. server_name e APENAS o dominio pedido (o "_ " so
+    # fica se for o unico vhost da porta, senao colide com o default). A API
+    # tem dominio proprio: nao captura o dominio do xray nem os pais
+    # (usa.checker.mobi e de outro servico; inclui-lo daria 403/404 cruzados).
     D_SN="${DOMAIN}"
-    D_BASE="${DOMAIN#*.}"
-    if [ -n "${D_BASE}" ] && [ "${D_BASE}" != "${DOMAIN}" ]; then
-        D_SN="${D_SN} ${D_BASE}"
-        D_BASE2="${D_BASE#*.}"
-        if [ -n "${D_BASE2}" ] && [ "${D_BASE2}" != "${D_BASE}" ]; then
-            D_SN="${D_SN} ${D_BASE2}"
-        fi
-    fi
     cat > /etc/nginx/conf.d/api-ssl.conf << NGINXEOF
 server {
     listen 80;
-    server_name ${D_SN} _;
+    server_name ${D_SN};
 
     client_max_body_size 2M;
 
@@ -287,7 +277,7 @@ NGINXEOF
                 cat > /etc/nginx/conf.d/api-ssl.conf << NGINX443
 server {
     listen 80;
-    server_name ${D_SN} _;
+    server_name ${D_SN};
     client_max_body_size 2M;
     location / {
         proxy_http_version 1.1;
@@ -302,7 +292,7 @@ server {
 }
 server {
     listen 443 ssl;
-    server_name ${D_SN} _;
+    server_name ${D_SN};
     ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
