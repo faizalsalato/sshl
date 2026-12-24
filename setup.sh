@@ -493,7 +493,6 @@ clear
     check_port "OpenVPN DNS"   P_OVPN_DNS    udp "OpenVPN disfarcado de DNS"        "openvpn"
     check_port "SlowDNS"       P_SLOWDNS     udp "dnstt (SlowDNS)"                  "dnstt-server"
     check_port "UDP Custom"    P_UDPCUSTOM   udp "udp-custom (escuta local)"        "udp-custom"
-    check_port "NoobzVPN"      P_NOOBZ       tcp "noobzvpns"                        "noobzvpns"
     check_port "NoobzVPN TLS"  P_NOOBZ_SSL   tcp "noobzvpns TLS"                    "noobzvpns"
     check_port "API"           P_API         tcp "API do gerenciador"               "node"
 
@@ -1029,11 +1028,11 @@ latest_version="$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases |
     fetch_file "media/ws-extra.conf" "/etc/nginx/conf.d/ws-extra.conf" >/dev/null 2>&1
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
         sed -i "s/usa\.checker\.mobi/${domain}/g" /etc/nginx/conf.d/ws-extra.conf
-        # So as portas que o nginx realmente escuta ficam aqui: as WSS
-        # (8443/2087/2096) e a HTTPS. As 8080/8880/2082 NAO sao do nginx neste
-        # desenho: a 8080 e REDIRECT do iptables e a 8880/2082 sao do muxws.
-        # Mexer nelas aqui nao teria efeito e criaria confusao.
+        # O nginx passa a escutar a 8080 PUBLICA (proxy WS do SSH: ws Go 10015
+        # -> dropbear 109). As 8880/2082 continuam do muxws (loopback) e as
+        # WSS (8443/2087/2096) + HTTPS sao do nginx.
         init_ports
+        sed -i -E "s/^([[:space:]]*)listen 8080;\$/\1listen ${P_WS};/" /etc/nginx/conf.d/ws-extra.conf
         sed -i -E "s/^([[:space:]]*)listen 8443 ssl;/\1listen ${P_WSS} ssl;/"  /etc/nginx/conf.d/ws-extra.conf
         sed -i -E "s/^([[:space:]]*)listen 2087 ssl;/\1listen ${P_WSS2} ssl;/" /etc/nginx/conf.d/ws-extra.conf
         sed -i -E "s/^([[:space:]]*)listen 2096 ssl;/\1listen ${P_WSS3} ssl;/" /etc/nginx/conf.d/ws-extra.conf
@@ -1251,9 +1250,9 @@ else
     cp -f cert.pem /etc/noobzvpns/
     cp -f key.pem /etc/noobzvpns/
     cp -f config.json /etc/noobzvpns/
-    # A 8080 e o proxy WebSocket do SSH (nginx -> ws 10015 -> dropbear), a mesma
-    # coisa que a 143. O noobzvpns sai para a porta escolhida em verificar_portas
-    # para nao disputar a porta.
+    # A 8080 e o proxy WebSocket do SSH (nginx -> ws 10015 -> dropbear). O
+    # noobzvpns sai para a porta escolhida em verificar_portas para nao
+    # disputar a porta.
     init_ports
     if [ -f /etc/noobzvpns/config.json ]; then
         python3 - <<PYEOF 2>/dev/null || sed -i 's/"tcp_std": \[[^]]*\]/"tcp_std": [${P_NOOBZ}]/' /etc/noobzvpns/config.json
@@ -1270,6 +1269,28 @@ PYEOF
 fi
 rm -rf /tmp/noobz_install /tmp/noobzvpns.zip
 cd "${SCRIPT_DIR}"
+
+# // Garantir que o noobzvpns NAO usa a 8080 (a porta e do proxy WS)
+# O install.sh do zip nao e controlado por nos: mesmo que a config do
+# fallback acima esteja certa, o install.sh dele pode regravar config.json
+# com a porta default (8080). Entao forçamos aqui, depois de tudo.
+init_ports
+if [ -f /etc/noobzvpns/config.json ]; then
+    python3 - <<PYEOF 2>/dev/null || true
+import json
+p = "/etc/noobzvpns/config.json"
+d = json.load(open(p))
+if d.get("tcp_std") == [${P_WS}]:
+    d["tcp_std"] = [${P_NOOBZ}]
+    json.dump(d, open(p, "w"), indent=8)
+PYEOF
+    # Rede de seguranca: se ainda houver a P_WS no config (ex.: json invalido),
+    # reescreve tcp_std pela porta propria.
+    if grep -qE "\"tcp_std\"[[:space:]]*:[[:space:]]*\[[[:space:]]*${P_WS}[[:space:]]*\]" /etc/noobzvpns/config.json 2>/dev/null; then
+        sed -i -E 's/("tcp_std"[[:space:]]*:[[:space:]]*\[)[[:space:]]*[0-9]+[[:space:]]*(\])/\1'"${P_NOOBZ}"'\2/' /etc/noobzvpns/config.json
+        systemctl restart noobzvpns >/dev/null 2>&1 || true
+    fi
+fi
 
 # // Installing UDP Mini
 mkdir -p /usr/local/kyt/
@@ -1554,19 +1575,16 @@ chmod +x /etc/default/dropbear
 # A porta do dropbear vem de verificar_portas.
 init_ports
 sed -i -E "s/^DROPBEAR_PORT=.*/DROPBEAR_PORT=${P_DROPBEAR}/" /etc/default/dropbear
-# O dropbear escuta SO na porta configurada. A porta 143 NAO e do dropbear: ela
-# e servida pelo nginx, que faz proxy WebSocket para o `ws` na 10015, e o `ws`
-# entrega no dropbear. Assim o cliente SSH-over-WS usa a 143 e o dropbear fica
-# fechado atras do proxy.
-sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS=""|' /etc/default/dropbear
-# Libera a 143 no firewall (quem escuta nela e o nginx) e persiste
+# A 143 e do dropbear puro: SSH direto (sem mux nem proxy WS). O dropbear
+# escuta na 109 e, com o -p 143 abaixo, tambem na 143.
+sed -i 's|^DROPBEAR_EXTRA_ARGS=.*|DROPBEAR_EXTRA_ARGS="-p 143"|' /etc/default/dropbear
 iptables -C INPUT -p tcp --dport 143 -j ACCEPT 2>/dev/null || \
     iptables -I INPUT -p tcp --dport 143 -j ACCEPT
 netfilter-persistent save >/dev/null 2>&1 || true
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl restart dropbear 2>/dev/null || true
 systemctl status dropbear --no-pager -l 2>/dev/null | head -8 || true
-print_success "Dropbear (109, atras do proxy WS na 143)"
+print_success "Dropbear (109 e 143; a 143 e SSH puro)"
 }
 
 clear
@@ -1719,12 +1737,12 @@ sed -i 's@DROPBEAR_BANNER=""@DROPBEAR_BANNER="/etc/issue.net"@g' /etc/default/dr
 print_success "Fail2ban instalado"
 }
 
-# Mux das portas WebSocket (143, 8080, 8880, 2082): aceita SSH puro,
-# CONNECT e WebSocket no mesmo porto.
+# Mux das portas WebSocket (8880, 2082): aceita SSH puro, CONNECT e WebSocket
+# no mesmo porto. A 8080 NAO passa por aqui: e o proxy WS do nginx direto.
 #
 # O nginx responde 400 Bad Request para tudo que nao e HTTP valido: banner SSH
 # cru, CONNECT (o nginx open source nao faz tunel de proxy) e binario. Era o
-# que quebrava o HTTP Injector no modo proxy e o PuTTY na 143.
+# que quebrava o HTTP Injector no modo proxy e o PuTTY.
 #
 # O mux espia os primeiros bytes com MSG_PEEK, sem consumir:
 #   SSH-... ou nada em 350ms -> dropbear 109
@@ -1738,22 +1756,20 @@ function ins_muxws(){
 
     fetch_file "media/muxws.service" "/etc/systemd/system/muxws.service"
 
-    # A 143 tem proxy proprio em Python puro (ws143.py), sem nginx no meio.
-    # O muxws cuida so de 8880 e 2082. A 8080 usa o binario Go /usr/bin/ws,
-    # o mesmo servico da 10015 (ver o REDIRECT mais abaixo).
-    fetch_file "media/ws143.py" "/usr/local/bin/ws143.py"
-    chmod +x /usr/local/bin/ws143.py
-    fetch_file "media/ws143.service" "/etc/systemd/system/ws143.service"
+    # A 143 e do dropbear puro: o ws143.py foi removido de proposito (o cliente
+    # SSH/WS usa a 8080). Aqui fica apenas a limpeza de instalacoes antigas.
 
-    # O nginx deixa de escutar as portas publicas e passa a escutar so no
-    # loopback, uma porta por publica. Quem recebe de fora e o mux.
+    # O nginx passa a escutar as portas publicas dele diretamente:
+    #   ${P_WS}  -> proxy WS do SSH (ws Go 10015 -> dropbear)
+    #   ${P_WS2} -> 10880 (muxws recebe de fora)
+    #   ${P_WS3} -> 12082 (muxws recebe de fora)
+    # A 8080 NOVA e publica: o ws-extra.conf ja traz "listen 8080;" (nao
+    # loopback), reescrito aqui para a P_WS escolhida.
     init_ports
     if [ -f /etc/nginx/conf.d/ws-extra.conf ]; then
-        sed -i 's/^[[:space:]]*listen 143;$/    listen 127.0.0.1:10016;/' \
+        sed -i -E 's/^[[:space:]]*listen (127\.0\.0\.1:)?10080;$/    listen 127.0.0.1:10080;/' \
             /etc/nginx/conf.d/ws-extra.conf
-        sed -i '/^[[:space:]]*listen \[::\]:143;$/d' \
-            /etc/nginx/conf.d/ws-extra.conf
-        sed -i 's/^[[:space:]]*listen 8080;$/    listen 127.0.0.1:10080;/' \
+        sed -i -E "s/^[[:space:]]*listen 8080;\$/    listen ${P_WS};/" \
             /etc/nginx/conf.d/ws-extra.conf
         sed -i 's/^[[:space:]]*listen 8880;$/    listen 127.0.0.1:10880;/' \
             /etc/nginx/conf.d/ws-extra.conf
@@ -1770,15 +1786,15 @@ function ins_muxws(){
         echo "    muxws: portas ${P_WS2} e ${P_WS3}"
     fi
 
-    for p in 143 "$P_WS" "$P_WS2" "$P_WS3"; do
+    for p in "$P_WS" "$P_WS2" "$P_WS3"; do
         iptables -C INPUT -p tcp --dport "$p" -j ACCEPT 2>/dev/null || \
             iptables -I INPUT 1 -p tcp --dport "$p" -j ACCEPT
     done
 
-    # A 8080 e o mesmo servico da 10015: o binario Go /usr/bin/ws so abre
-    # 10012 e 10015 (as portas estao hardcoded no binario, ele ignora o
-    # listen_port do tun.conf). Entao a 8080 e um REDIRECT do kernel para a
-    # 10015. Mesmo processo, mesmo comportamento.
+    # A 8080 passa a ser o proxy WebSocket do SSH, servido pelo proprio nginx
+    # (listen 8080 publico no ws-extra.conf -> ws Go 10015 -> dropbear 109).
+    # O REDIRECT do kernel para a 10015 e removido: era ele que fazia a 8080
+    # "parecer" do noobzvpns e bloqueava o nginx de usar a porta.
     while iptables -t nat -C PREROUTING -p tcp --dport "$P_WS" \
         -j REDIRECT --to-ports 10015 2>/dev/null; do
         iptables -t nat -D PREROUTING -p tcp --dport "$P_WS" \
@@ -1789,33 +1805,43 @@ function ins_muxws(){
         iptables -t nat -D OUTPUT -p tcp --dport "$P_WS" \
             -j REDIRECT --to-ports 10015
     done
-    iptables -t nat -A PREROUTING -p tcp --dport "$P_WS" \
-        -j REDIRECT --to-ports 10015
-    iptables -t nat -A OUTPUT -p tcp --dport "$P_WS" \
-        -j REDIRECT --to-ports 10015
-    echo "    redirect ${P_WS} -> 10015/tcp: ativo (mesmo servico ws Go)"
+    echo "    REDIRECT ${P_WS} -> 10015 removido (porta e do proxy WS nginx)"
+    # Persistir: sem isto um reboot traz o REDIRECT de volta e a porta
+    # volta a "parecer" do noobzvpns.
+    netfilter-persistent save >/dev/null 2>&1 || true
 
     # O ws8080 (Python) existiu por um tempo e nao e mais usado.
     systemctl stop ws8080 >/dev/null 2>&1 || true
     systemctl disable ws8080 >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/ws8080.service
 
-    # O mux143 antigo segurava a 143. O ws143 cuida dela agora.
+    # A 143 volta a ser do dropbear puro (sem mux, sem ws143, sem nginx).
+    # Remove tudo que a segurou em instalacoes anteriores.
     systemctl stop mux143 >/dev/null 2>&1 || true
     systemctl disable mux143 >/dev/null 2>&1 || true
     systemctl stop ws-143 >/dev/null 2>&1 || true
     systemctl disable ws-143 >/dev/null 2>&1 || true
+    systemctl stop ws143 >/dev/null 2>&1 || true
+    systemctl disable ws143 >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/ws143.service /usr/local/bin/ws143.py
+
+    # O noobzvpns nao pode mais usar a 8080 (agora e a do proxy WS). Se a
+    # config dele ainda aponta para a P_WS, move para a porta propria.
+    init_ports
+    if [ -f /etc/noobzvpns/config.json ] && grep -qE "\"tcp_std\"[[:space:]]*:[[:space:]]*\[[[:space:]]*${P_WS}[[:space:]]*\]" /etc/noobzvpns/config.json 2>/dev/null; then
+        sed -i -E 's/("tcp_std"[[:space:]]*:[[:space:]]*\[)[[:space:]]*[0-9]+[[:space:]]*(\])/\1'"${P_NOOBZ}"'\2/' /etc/noobzvpns/config.json
+        systemctl restart noobzvpns >/dev/null 2>&1 || true
+        echo "    noobzvpns: porta ${P_WS} -> ${P_NOOBZ} (a ${P_WS} e do proxy WS)"
+    fi
 
     systemctl daemon-reload
     systemctl enable muxws >/dev/null 2>&1 || true
     systemctl restart muxws >/dev/null 2>&1 || true
-    systemctl enable ws143 >/dev/null 2>&1 || true
-    systemctl restart ws143 >/dev/null 2>&1 || true
 
-    if systemctl is-active --quiet muxws && systemctl is-active --quiet ws143; then
-        print_success "ws143 na 143 (Python puro); 8080 -> 10015; muxws em 8880 e 2082"
+    if systemctl is-active --quiet muxws; then
+        print_success "muxws em ${P_WS2} e ${P_WS3}; ${P_WS} e o proxy WS (nginx); 143 e do dropbear puro"
     else
-        print_error "muxws ou ws143 nao subiu"
+        print_error "muxws nao subiu"
         return 1
     fi
     return 0
@@ -2268,7 +2294,7 @@ secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
 echo -e "${green} Script instalado com sucesso"
 echo "Resumo dos servicos:"
-for svc in ssh dropbear muxws ws143 stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
+for svc in ssh dropbear muxws stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done
