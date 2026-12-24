@@ -207,11 +207,25 @@ setup_nginx() {
         log_ok "nginx instalado"
     fi
 
-    # 7b. Escrever o site
+    # 7b. Escrever o site. server_name inclui o dominio pedido, o dominio sem
+    # o primeiro label (api.usa.checker.mobi -> usa.checker.mobi -> checker.mobi)
+    # e o "_" final: sem isto, um pedido com Host diferente cai no site default
+    # do nginx e devolve 403 (sintoma tipico atras de Cloudflare ou ao usar o
+    # IP direto do host raiz).
+    # A lista e montada com espacos de separacao, sem campos vazios.
+    D_SN="${DOMAIN}"
+    D_BASE="${DOMAIN#*.}"
+    if [ -n "${D_BASE}" ] && [ "${D_BASE}" != "${DOMAIN}" ]; then
+        D_SN="${D_SN} ${D_BASE}"
+        D_BASE2="${D_BASE#*.}"
+        if [ -n "${D_BASE2}" ] && [ "${D_BASE2}" != "${D_BASE}" ]; then
+            D_SN="${D_SN} ${D_BASE2}"
+        fi
+    fi
     cat > /etc/nginx/conf.d/api-ssl.conf << NGINXEOF
 server {
     listen 80;
-    server_name ${DOMAIN};
+    server_name ${D_SN} _;
 
     client_max_body_size 2M;
 
