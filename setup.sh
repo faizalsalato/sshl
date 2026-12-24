@@ -2305,55 +2305,177 @@ print_install "Ativando servicos"
 # pular a etapa de verificacao nao deixa variavel vazia nas etapas seguintes.
 init_ports
 
+# Registo das etapas: numero -> "Nome" e funcao. O instalador default corre
+# todas por ordem; o modo ESCOLHER ETAPAS deixa correr so as que o usuario
+# escolher (menu por numero, lista, ou intervalo "1-10").
+NOMES_ETAPAS=(
+    "Preparacao inicial do sistema"
+    "Verificar se o servidor esta em uso"
+    "Verificar portas em uso"
+    "Nginx"
+    "Pacotes base"
+    "Speedtest Ookla"
+    "Diretorios do Xray"
+    "Definir dominio"
+    "Preparar SlowDNS (diretorios)"
+    "Certificado SSL (Let's Encrypt)"
+    "Core Xray"
+    "Servidor SSH"
+    "UDP Mini"
+    "SlowDNS (dnstt)"
+    "DNS do SlowDNS (Cloudflare)"
+    "Configuracao do SSHD"
+    "Dropbear"
+    "Mux das portas WS (SSH + CONNECT)"
+    "Stunnel4"
+    "SSLH"
+    "Squid (desativar)"
+    "Vnstat"
+    "OpenVPN"
+    "OpenVPN UDP 53"
+    "Backup automatico"
+    "Swap"
+    "Epro (limite de IP)"
+    "API do gerenciador (Node + PM2)"
+    "Reiniciar servicos"
+    "Menu"
+    "Profile"
+    "Servicos no boot"
+)
+FUNCS_ETAPAS=(
+    first_setup
+    preparar_servidor_em_uso
+    verificar_portas
+    nginx_install
+    base_package
+    install_speedtest_ookla
+    make_folder_xray
+    pasang_domain
+    make_slowdns_placeholder
+    pasang_ssl
+    install_xray
+    ssh
+    udp_mini
+    ssh_slow
+    slowdns_dns
+    ins_SSHD
+    ins_dropbear
+    ins_muxws
+    ins_stunnel
+    ins_sslh
+    ins_squid
+    ins_vnstat
+    ins_openvpn
+    ins_openvpn_udp53
+    ins_backup
+    ins_swab
+    ins_epro
+    ins_api
+    ins_restart
+    menu
+    profile
+    enable_services
+)
+
 function instal(){
 clear
     echo ""
     echo "=============================================================="
     echo "  BLAYLOOK VPN - INSTALACAO POR ETAPAS"
     echo "=============================================================="
-    echo "  Cada etapa vai perguntar antes de instalar."
-    echo "  Enter = sim | n = pular | q = sair"
+    echo "  1) Todas as etapas (pergunta em cada uma)"
+    echo "  2) Escolher etapas (numero, lista ou intervalo)"
     echo "=============================================================="
-    echo ""
-
-    step "1/32  Preparacao inicial do sistema"        first_setup
-    step "2/32  Verificar se o servidor esta em uso"  preparar_servidor_em_uso
-    step "3/32  Verificar portas em uso"              verificar_portas
-    step "4/32  Nginx"                               nginx_install
-    step "5/32  Pacotes base"                        base_package
-    step "6/32  Speedtest Ookla"                     install_speedtest_ookla
-    step "7/32  Diretorios do Xray"                  make_folder_xray
-    step "8/32  Definir dominio"                     pasang_domain
-    step "9/32  Preparar SlowDNS (diretorios)"       make_slowdns_placeholder
-    step "10/32 Certificado SSL (Let's Encrypt)"     pasang_ssl
-    step "11/32 Core Xray"                           install_xray
-    step "12/32 Servidor SSH"                        ssh
-    step "13/32 UDP Mini"                            udp_mini
-    step "14/32 SlowDNS (dnstt)"                     ssh_slow
-    step "15/32 DNS do SlowDNS (Cloudflare)"         slowdns_dns
-    step "16/32 Configuracao do SSHD"                ins_SSHD
-    step "17/32 Dropbear"                            ins_dropbear
-    step "18/32 Mux das portas WS (SSH + CONNECT)"   ins_muxws
-    step "19/32 Stunnel4"                            ins_stunnel
-    step "20/32 SSLH"                                ins_sslh
-    step "21/32 Squid (desativar)"                   ins_squid
-    step "22/32 Vnstat"                              ins_vnstat
-    step "23/32 OpenVPN"                             ins_openvpn
-    step "24/32 OpenVPN UDP 53"                      ins_openvpn_udp53
-    step "25/32 Backup automatico"                   ins_backup
-    step "26/32 Swap"                                ins_swab
-    step "27/32 Epro (limite de IP)"                 ins_epro
-    step "28/32 API do gerenciador (Node + PM2)"     ins_api
-    step "29/32 Reiniciar servicos"                  ins_restart
-    step "30/32 Menu"                                menu
-    step "31/32 Profile"                             profile
-    step "32/32 Servicos no boot"                    enable_services
-
-    # Resumo: quantas etapas passaram e quais falharam. O setup NAO para por
-    # causa de uma etapa com erro, mas quem instalou precisa saber o que ficou
-    # pendente antes de a maquina reiniciar.
+    local modo
+    modo=$(ask_tty "  Como queres instalar? [1/2] (Enter = 1): ")
+    case "${modo}" in
+        2|escolher|e) instalar_escolhendo ;;
+        *)           instalar_todas ;;
+    esac
     resumo_etapas
     reiniciar_final
+}
+
+function instalar_todas(){
+    local i
+    for i in "${!NOMES_ETAPAS[@]}"; do
+        local n=$((i + 1))
+        step "${n}/${#NOMES_ETAPAS[@]}  ${NOMES_ETAPAS[$i]}" "${FUNCS_ETAPAS[$i]}"
+    done
+}
+
+# Menu para escolher etapas:
+#   21 25 28      -> etapas avulso, por ordem crescente
+#   1-10          -> intervalo
+#   3,5,8-12      -> mistura
+#   todas         -> tudo
+# Sem etapas validas, volta ao menu ate o usuario sair.
+function instalar_escolhendo(){
+    local total=${#NOMES_ETAPAS[@]}
+    while true; do
+        clear
+        echo "=============================================================="
+        echo "  BLAYLOOK VPN - ESCOLHER ETAPAS (1-${total})"
+        echo "=============================================================="
+        local i
+        for i in "${!NOMES_ETAPAS[@]}"; do
+            printf "  %2d) %s\n" "$((i + 1))" "${NOMES_ETAPAS[$i]}"
+        done
+        echo "=============================================================="
+        echo "  Exemplos:  17        21 25 28        1-10        todas"
+        echo "             q = sair sem instalar"
+        echo "=============================================================="
+        local entrada
+        entrada=$(ask_tty "  Etapas a instalar: ")
+        case "${entrada,,}" in
+            q|sair|s) return 0 ;;
+            todas|t)
+                local i2
+                for i2 in "${!NOMES_ETAPAS[@]}"; do
+                    step "$((i2 + 1))/${total}  ${NOMES_ETAPAS[$i2]}" "${FUNCS_ETAPAS[$i2]}"
+                done
+                break
+                ;;
+            "") continue ;;
+        esac
+        local invalidas=0
+        local executadas=0
+        # Ordena os numeros escolhidos e executa por ordem crescente.
+        local numeros=()
+        local token
+        for token in ${entrada//,/ }; do
+            if [[ "${token}" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+                local a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]}
+                local t
+                if [ "$a" -gt "$b" ]; then t="$a"; a="$b"; b="$t"; fi
+                local k
+                for k in $(seq "$a" "$b"); do numeros+=("$k"); done
+            elif [[ "${token}" =~ ^[0-9]+$ ]]; then
+                numeros+=("${token}")
+            else
+                echo -e "  ${RED}Entrada invalida: ${token}${FONT}"
+                invalidas=1
+            fi
+        done
+        [ "$invalidas" -eq 1 ] && continue
+        if [ "${#numeros[@]}" -eq 0 ]; then
+            echo -e "  ${YELLOW}Nenhuma etapa escolhida.${FONT}"
+            continue
+        fi
+        # Ordena numericamente e remove duplicados.
+        local ord
+        ord=$(printf '%s\n' "${numeros[@]}" | sort -n | uniq)
+        for token in $ord; do
+            if [ "$token" -ge 1 ] && [ "$token" -le "$total" ]; then
+                local idx=$((token - 1))
+                step "${token}/${total}  ${NOMES_ETAPAS[$idx]}" "${FUNCS_ETAPAS[$idx]}"
+                executadas=$((executadas + 1))
+            else
+                echo -e "  ${YELLOW}Etapa ${token} fora de 1-${total}: ignorada.${FONT}"
+            fi
+        done
+        [ "$executadas" -gt 0 ] && break
+    done
 }
 
 # Reinicio final. Em servidor em uso, reiniciar sem perguntar derruba tudo o
