@@ -192,13 +192,13 @@ EOF
   voltar
 }
 
-# --- 8. Corrigir Haproxy/Nginx ----------------------------------------------
+# --- 8. Corrigir Nginx -------------------------------------------------------
 # ATENCAO: neste servidor o nginx.conf e proprio (inclui conf.d e
 # sites-enabled). Sobrescrever derruba todos os vhosts. Aqui so o
 # conf.d/xray.conf e reinstalado, e o nginx.conf NUNCA e tocado.
 f_haproxy_nginx() {
   clear
-  echo -e "${ORANGE}Corrigir Haproxy / Nginx${RESET}"
+  echo -e "${ORANGE}Corrigir Nginx${RESET}"
   MEDIA_DIR="$(media_dir)"
   domain=$(cat /etc/xray/domain 2>/dev/null)
 
@@ -242,21 +242,13 @@ f_haproxy_nginx() {
     nginx -t >/dev/null 2>&1 && systemctl reload nginx
   fi
 
-  # Haproxy: so mexe se estiver instalado
-  if command -v haproxy >/dev/null 2>&1; then
-    if [ -f "${MEDIA_DIR}/haproxy.cfg" ]; then
-      cp -f "${MEDIA_DIR}/haproxy.cfg" /etc/haproxy/haproxy.cfg
-      sed -i "s/xxx/${domain}/g" /etc/haproxy/haproxy.cfg
-      cat /etc/xray/xray.crt /etc/xray/xray.key 2>/dev/null | tee /etc/haproxy/hap.pem >/dev/null
-      if haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
-        systemctl restart haproxy
-        echo -e "${GREEN}Haproxy reiniciado.${RESET}"
-      else
-        echo -e "${RED}haproxy.cfg invalido. Nao reiniciado.${RESET}"
-      fi
-    fi
-  else
-    echo -e "${DIM}Haproxy nao instalado - ignorado.${RESET}"
+  # Haproxy: removido de proposito. Este servidor e multi-dominio em nginx
+  # (usa/api/de.checker.mobi no mesmo 80/443). O haproxy ficava dono da
+  # porta e mandava TODOS os hosts para o mesmo backend: e exatamente a
+  # colisao que causava 403/404 nos outros dominios. Se ainda estiver
+  # instalado e activo, e desligado.
+  if systemctl list-unit-files 2>/dev/null | grep -q "^haproxy.service"; then
+    systemctl stop haproxy >/dev/null 2>&1
   fi
   voltar
 }
@@ -358,7 +350,7 @@ row "${grenbo}4.${RESET}  \033[0;36mMONITORAR BANDA${RESET}"
 row "${grenbo}5.${RESET}  \033[0;36mLIMITAR VELOCIDADE${RESET}"
 row "${grenbo}6.${RESET}  \033[0;36mCRIAR SLOWDNS${RESET}"
 row "${grenbo}7.${RESET}  \033[0;36mCORRIGIR DROPBEAR${RESET}"
-row "${grenbo}8.${RESET}  \033[0;36mCORRIGIR HAPROXY/NGINX${RESET}"
+row "${grenbo}8.${RESET}  \033[0;36mCORRIGIR NGINX${RESET}"
 row "${grenbo}9.${RESET}  \033[0;36mREINICIAR SERVICOS${RESET}"
 row "${grenbo}10.${RESET} \033[0;36mAPAGAR USUARIOS XRAY${RESET}"
 row "${grenbo}0.${RESET}  \033[0;36mVOLTAR AO MENU${RESET}"

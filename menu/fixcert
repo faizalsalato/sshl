@@ -46,9 +46,16 @@ function pasang_ssl() {
     STOPWEBSERVER=$(lsof -i:80 | cut -d' ' -f1 | awk 'NR==2 {print $1}')
     rm -rf /root/.acme.sh
     mkdir /root/.acme.sh
+    # Preferir nginx plugin (recarrega em vez de parar): em multi-dominio
+    # so o plugin do nginx e que preserva os vhosts dos outros servicos.
+    if certbot --nginx -d "$domain" --non-interactive --agree-tos --register-unsafely-without-email --redirect >/dev/null 2>&1; then
+        certbot certificates 2>/dev/null | grep -i "$domain" | head -2
+        echo "Cert renovado via certbot (nginx). Vhosts preservados."
+        systemctl restart xray
+        return 0
+    fi
     systemctl stop $STOPWEBSERVER
     systemctl stop nginx
-    systemctl stop haproxy
     curl https://acme-install.netlify.app/acme.sh -o /root/.acme.sh/acme.sh
     chmod +x /root/.acme.sh/acme.sh
     /root/.acme.sh/acme.sh --upgrade --auto-upgrade
@@ -58,7 +65,6 @@ function pasang_ssl() {
     chmod 777 /etc/xray/xray.key
     systemctl restart nginx
     systemctl restart xray
-    systemctl restart haproxy
 }
 pasang_ssl
 notif_ssl
