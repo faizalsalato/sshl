@@ -233,6 +233,23 @@ server {
 }
 NGINXEOF
 
+    # Verificacao de colisao: se o dominio ja aparecer em OUTRO conf do nginx
+    # (outro servico a usar o mesmo hostname), os dois blocos disputam o mesmo
+    # server_name na mesma porta e o nginx ignora um deles ("conflicting
+    # server name ... ignored"): um dos servicos passa a responder pelo
+    # outro. Avisamos antes de aplicar, com o ficheiro culpado por nome.
+    local colisoes
+    colisoes=$(grep -lE "server_name[^;]*\b${DOMAIN//./\\.}\b" \
+        /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/* 2>/dev/null \
+        | grep -v "/api-ssl.conf$" || true)
+    if [ -n "${colisoes}" ]; then
+        log_err "COLISAO de server_name: ${DOMAIN} tambem aparece em:"
+        echo "${colisoes}" | while IFS= read -r f; do echo "   - ${f}"; done
+        log_err "Dois blocos com o mesmo dominio/porta: um deles fica ignorado"
+        log_err "pelo nginx (Host a cair no servico errado -> 403/404)."
+        log_err "Renomeia o dominio de um dos servicos ou edita o server_name."
+    fi
+
     # Validar antes de aplicar
     if nginx -t >/dev/null 2>&1; then
         systemctl reload nginx 2>/dev/null || service nginx reload 2>/dev/null || nginx -s reload 2>/dev/null || true
