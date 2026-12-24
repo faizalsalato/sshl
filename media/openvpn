@@ -629,6 +629,16 @@ cp -f /etc/openvpn/*.ovpn /var/www/html/ 2>/dev/null
 chmod 644 /var/www/html/*.ovpn 2>/dev/null
 cd /var/www/html && zip -q Kyt-Project.zip tcp.ovpn udp.ovpn udp53.ovpn ssl.ovpn ws-ssl.ovpn >/dev/null 2>&1
 chmod 644 /var/www/html/Kyt-Project.zip 2>/dev/null
+# Pagina de download na raiz (no lugar do 403/Welcome): o repo traz
+# media/openvpn-index.html; os links sao absolutos e funcionam na raiz.
+for _idx in "$(dirname "$0")/openvpn-index.html" \
+           "/usr/local/share/BLAYLOOK/media/openvpn-index.html"; do
+    if [ -f "$_idx" ]; then
+        cp -f "$_idx" /var/www/html/index.html
+        chmod 644 /var/www/html/index.html
+        break
+    fi
+done
 log "configs em /etc/openvpn/ e /var/www/html/"
 
 #------------------------------------------------------------------------------
