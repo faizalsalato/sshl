@@ -3,16 +3,21 @@
 # api/install.sh - Instalador da API Node.js VPN
 # ============================================================
 # Instala Node.js, dependencias, server.js, configura PM2 e (opcional) nginx
-# com HTTPS. O dominio e pedido no inicio (ou passe DOMAIN="...").
+# com HTTPS. A API key e o dominio sao pedidos no inicio (ou passe
+# API_KEY="..." / DOMAIN="...").
 # Uso: API_KEY="sua_chave" API_PORT=3001 bash api/install.sh
 # ============================================================
 set -euo pipefail
 
-# A chave da API NAO tem valor padrao no repositorio: sem API_KEY no ambiente
-# o install.sh gera uma chave aleatoria e a grava em ${API_DIR}/.env (chmod 600).
+# A chave da API e pedida no inicio (ou passe API_KEY="..."). Enter gera uma
+# chave aleatoria que fica em ${API_DIR}/.env (chmod 600).
 # Uso: API_KEY="sua_chave" API_PORT=3001 bash api/install.sh
-API_KEY="${API_KEY:-sakr}"
+API_KEY="${API_KEY:-}"
 API_PORT="${API_PORT:-3001}"
+
+if [ -z "${API_KEY}" ] && [ -r /dev/tty ]; then
+    read -rp "Digite a API key (Enter para gerar uma aleatoria): " API_KEY < /dev/tty || API_KEY=""
+fi
 
 if [ -z "${API_KEY}" ]; then
     if command -v openssl >/dev/null 2>&1; then

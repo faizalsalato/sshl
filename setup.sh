@@ -1641,10 +1641,15 @@ function ins_api(){
 clear
 print_install "Instalando API do gerenciador (Node.js + PM2)"
 init_ports
+# A API key e pedida aqui (o install.sh tambem pede se chegar vazio).
+if [ -z "${API_KEY:-}" ]; then
+    local key_in
+    key_in=$(ask_tty "  Digite a API key da API (Enter para gerar aleatoria): ")
+    export API_KEY="${key_in:-}"
+fi
 # Evita o read do dominio do install.sh: passagem explicita via env.
 export DOMAIN="${DOMAIN:-}"
 export API_PORT="${P_API}"
-export API_KEY="${API_KEY:-}"
 if [ -n "${DOMAIN}" ]; then
     export EMAIL_SSL="${EMAIL_SSL:-admin@${DOMAIN}}"
 fi
