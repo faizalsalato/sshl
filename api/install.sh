@@ -2,7 +2,8 @@
 # ============================================================
 # api/install.sh - Instalador da API Node.js VPN
 # ============================================================
-# Instala dependencias, server.js e configura PM2
+# Instala Node.js, dependencias, server.js, configura PM2 e (opcional) nginx
+# com HTTPS. O dominio e pedido no inicio (ou passe DOMAIN="...").
 # Uso: API_KEY="sua_chave" API_PORT=3001 bash api/install.sh
 # ============================================================
 set -euo pipefail
@@ -34,46 +35,48 @@ log_info(){ echo -e "${CYAN}[*]${NC} $1"; }
 
 log_info "Instalando API VPN na porta ${API_PORT}..."
 
-
-echo "===================================="
-echo "   INSTALADOR NODE.JS 20 LTS"
-echo "===================================="
-
-# Verificar permissões
-if [ "$EUID" -ne 0 ]; then
-    echo "Execute este script como root ou com sudo."
-    exit 1
+# Dominio para o nginx (pode vir por variavel ou ser pedido). Sem ele a parte
+# nginx e ignorada e a API fica apenas em http://localhost:${API_PORT}.
+if [ -z "${DOMAIN:-}" ] && [ -r /dev/tty ]; then
+    read -rp "Digite o dominio para a API (Enter para pular o nginx): " DOMAIN < /dev/tty || DOMAIN=""
 fi
-
-
-# Instalar dependências
-echo "[2/4] Instalando dependências..."
-apt-get install -y curl ca-certificates
-
-# Adicionar repositório NodeSource
-echo "[3/4] Configurando NodeSource..."
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-
-# Instalar Node.js
-echo "[4/4] Instalando Node.js 20..."
-apt-get install -y nodejs
-
-# Verificar instalação
-echo ""
-echo "===================================="
-echo "       INSTALAÇÃO CONCLUÍDA"
-echo "===================================="
-
-node -v
-npm -v
-
-echo "===================================="
-echo "Node.js 20 instalado com sucesso!"
-echo "===================================="
+DOMAIN="${DOMAIN:-}"
 
 # 1. Criar diretorio
 mkdir -p "${API_DIR}"
 cd "${API_DIR}"
+
+# 1b. Instalar Node.js se ainda nao existir (sem node o npm nem a API funcionam)
+install_node() {
+    if command -v node >/dev/null 2>&1; then
+        log_ok "Node.js ja instalado: $(node --version)"
+        return 0
+    fi
+    log_info "Node.js nao encontrado. Instalando..."
+    # Garante curl/ca-certificates para poder adicionar o repositorio NodeSource
+    apt-get install -y curl ca-certificates >/dev/null 2>&1 || true
+    if command -v apt-get >/dev/null 2>&1; then
+        # NodeSource LTS 20.x se tivermos curl; senao o node do repositorio.
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL https://deb.nodesource.com/setup_20.x | bash - || true
+        fi
+        if ! DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs >/dev/null 2>&1; then
+            apt-get update >/dev/null 2>&1 || true
+            DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs >/dev/null 2>&1 || true
+        fi
+    elif command -v yum >/dev/null 2>&1; then
+        curl -fsSL https://rpm.nodesource.com/setup_20.x | bash - || true
+        yum install -y nodejs >/dev/null 2>&1 || true
+    fi
+    if command -v node >/dev/null 2>&1; then
+        log_ok "Node.js instalado: $(node --version) | npm $(npm --version 2>/dev/null || echo '?')"
+    else
+        log_err "Nao foi possivel instalar o Node.js automaticamente."
+        log_err "Instale manualmente (https://nodejs.org) e rode de novo."
+        exit 1
+    fi
+}
+install_node
 
 # 2. server.js: usa o local (tem o carregador de .env) e so baixa se faltar
 log_info "Preparando server.js..."
@@ -175,7 +178,81 @@ else
     log_ok "PM2 instalado e configurado"
 fi
 
-# 7. Verificar
+# 7. Configurar nginx como proxy reverso (se dominio foi informado)
+setup_nginx() {
+    if [ -z "${DOMAIN}" ]; then
+        log_info "Sem dominio informado: pulando configuracao do nginx."
+        log_info "A API continua acessivel em http://localhost:${API_PORT}"
+        return 0
+    fi
+    log_info "Configurando nginx para ${DOMAIN} -> 127.0.0.1:${API_PORT}..."
+
+    # 7a. Instalar nginx se nao existir
+    if ! command -v nginx >/dev/null 2>&1; then
+        log_info "nginx nao encontrado. Instalando..."
+        if command -v apt-get >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y nginx >/dev/null 2>&1 || \
+                (apt-get update >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y nginx >/dev/null 2>&1) || {
+                    log_err "Falha ao instalar nginx."; return 1; }
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y nginx >/dev/null 2>&1 || { log_err "Falha ao instalar nginx."; return 1; }
+        else
+            log_err "Nao sei instalar nginx neste sistema. Instale manualmente."; return 1
+        fi
+        log_ok "nginx instalado"
+    fi
+
+    # 7b. Escrever o site
+    cat > /etc/nginx/conf.d/api-ssl.conf << NGINXEOF
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    client_max_body_size 2M;
+
+    # Proxy para a API (node escuta em 127.0.0.1, nunca em 0.0.0.0)
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_pass http://127.0.0.1:${API_PORT};
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+    }
+}
+NGINXEOF
+
+    # Validar antes de aplicar
+    if nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx 2>/dev/null || service nginx reload 2>/dev/null || nginx -s reload 2>/dev/null || true
+        systemctl enable nginx >/dev/null 2>&1 || true
+        log_ok "nginx configurado: ${DOMAIN} -> http://127.0.0.1:${API_PORT}"
+    else
+        log_err "Configuracao invalida; nginx nao foi recarregado."
+        return 1
+    fi
+
+    # 7c. HTTPS com certbot (melhor esforco: se falhar, fica so HTTP)
+    if command -v certbot >/dev/null 2>&1 || [ -x /snap/bin/certbot ]; then
+        log_info "Verificando certificado SSL para ${DOMAIN}..."
+        if [ ! -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
+            EMAIL_SSL="${EMAIL_SSL:-admin@${DOMAIN}}"
+            /snap/bin/certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL_SSL}" --redirect 2>&1 | tail -2 \
+                && log_ok "Certificado SSL emitido e renovacao automatica configurada" \
+                || log_info "Certbot falhou (DNS ainda nao aponta para este servidor?). HTTP continua funcionando."
+        else
+            log_ok "Certificado SSL ja existe para ${DOMAIN}"
+        fi
+    else
+        log_info "certbot nao encontrado: sem HTTPS automatico. Instale certbot e rode:"
+        log_info "  certbot --nginx -d ${DOMAIN}"
+    fi
+}
+setup_nginx || log_err "Etapa nginx terminou com avisos (veja acima)."
+
+# 8. Verificar
 sleep 2
 if curl -s "http://localhost:${API_PORT}/health" -H "x-api-key: ${API_KEY}" | grep -q '"status"'; then
     log_ok "API respondendo em http://localhost:${API_PORT}"
@@ -184,6 +261,9 @@ if curl -s "http://localhost:${API_PORT}/health" -H "x-api-key: ${API_KEY}" | gr
     echo -e "${GREEN}  API VPN instalada com sucesso!${NC}"
     echo -e "${GREEN}========================================${NC}"
     echo -e "  URL:    http://SEU_IP:${API_PORT}"
+    if [ -n "${DOMAIN}" ]; then
+        echo -e "  Site:   http://${DOMAIN} (nginx -> 127.0.0.1:${API_PORT})"
+    fi
     echo -e "  API Key: ${API_KEY}"
     echo -e "  Teste:  curl -H 'x-api-key: ${API_KEY}' http://localhost:${API_PORT}/health"
     echo -e "${GREEN}========================================${NC}"
