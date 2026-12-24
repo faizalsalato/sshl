@@ -1872,6 +1872,32 @@ print_install "Instalando ePro WebSocket Proxy"
 systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl enable ws >/dev/null 2>&1 || true
 systemctl restart ws >/dev/null 2>&1 || true
+sleep 2
+
+# O tun.conf traz um listen_port 8080 extra (mesmo servico da 10015, porta
+# publica direta). O binario pode ignorar entradas extras: verificamos se
+# ele abriu a porta. Se abriu, a 8080 e do ws Go e o REDIRECT nao existe;
+# se nao abriu, mantem-se o REDIRECT do kernel 8080 -> 10015 (desenho
+# anterior, sempre funcional).
+init_ports
+if ss -tlnH 2>/dev/null | grep -qE "[:.]${P_WS}[[:space:]]"; then
+    owner=$(port_owner "$P_WS" tcp)
+    if echo "$owner" | grep -qi "ws"; then
+        # ws Go aceitou a porta: remove qualquer REDIRECT que tenha ficado.
+        while iptables -t nat -C PREROUTING -p tcp --dport "$P_WS" \
+            -j REDIRECT --to-ports 10015 2>/dev/null; do
+            iptables -t nat -D PREROUTING -p tcp --dport "$P_WS" \
+                -j REDIRECT --to-ports 10015
+        done
+        while iptables -t nat -C OUTPUT -p tcp --dport "$P_WS" \
+            -j REDIRECT --to-ports 10015 2>/dev/null; do
+            iptables -t nat -D OUTPUT -p tcp --dport "$P_WS" \
+                -j REDIRECT --to-ports 10015
+        done
+        netfilter-persistent save >/dev/null 2>&1 || true
+        echo "    ${P_WS}: ws Go direto (listen_port do tun.conf)"
+    fi
+fi
 wget -q -O /usr/local/share/xray/geosite.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" >/dev/null 2>&1
 wget -q -O /usr/local/share/xray/geoip.dat "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" >/dev/null 2>&1
 fetch_file "media/ftvpn" "/usr/sbin/ftvpn" >/dev/null 2>&1
