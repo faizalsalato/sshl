@@ -240,18 +240,30 @@ NGINXEOF
     fi
 
     # 7c. HTTPS com certbot (melhor esforco: se falhar, fica so HTTP)
-    if command -v certbot >/dev/null 2>&1 || [ -x /snap/bin/certbot ]; then
+    # Encontra o certbot: snap, apt, ou instala pelo apt se faltar. O caminho
+    # fixo /snap/bin/certbot falhava em servers com certbot do apt.
+    local CERTBOT=""
+    if command -v certbot >/dev/null 2>&1; then
+        CERTBOT="$(command -v certbot)"
+    elif [ -x /snap/bin/certbot ]; then
+        CERTBOT="/snap/bin/certbot"
+    else
+        log_info "certbot nao encontrado. Instalando pelo apt..."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y certbot python3-certbot-nginx >/dev/null 2>&1 || true
+        command -v certbot >/dev/null 2>&1 && CERTBOT="$(command -v certbot)"
+    fi
+    if [ -n "${CERTBOT}" ]; then
         log_info "Verificando certificado SSL para ${DOMAIN}..."
         if [ ! -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
             EMAIL_SSL="${EMAIL_SSL:-admin@${DOMAIN}}"
-            /snap/bin/certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL_SSL}" --redirect 2>&1 | tail -2 \
+            "${CERTBOT}" --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL_SSL}" --redirect 2>&1 | tail -2 \
                 && log_ok "Certificado SSL emitido e renovacao automatica configurada" \
                 || log_info "Certbot falhou (DNS ainda nao aponta para este servidor?). HTTP continua funcionando."
         else
             log_ok "Certificado SSL ja existe para ${DOMAIN}"
         fi
     else
-        log_info "certbot nao encontrado: sem HTTPS automatico. Instale certbot e rode:"
+        log_info "Nao foi possivel instalar o certbot: sem HTTPS automatico. Instale e rode:"
         log_info "  certbot --nginx -d ${DOMAIN}"
     fi
 }
