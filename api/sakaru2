@@ -22,7 +22,7 @@ EXP=$(date -d "$dias days" +"%Y-%m-%d")
 CREATED=$(date -d "0 days" +"%Y-%m-%d")
 
 # Duplicidade: procura o marcador do usuario, nao o texto solto
-if grep -qE "^### $login |^#& $login " "$CFG" 2>/dev/null; then
+if grep -qE "^### $login " "$CFG" 2>/dev/null; then
     echo "ERRO|usuario $login ja existe"; exit 3
 fi
 
