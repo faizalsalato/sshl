@@ -1,0 +1,71 @@
+#!/bin/bash
+#===============================================================================
+# WireGuard — protocolo "wg" (API POST /wg -> /usr/bin/sakaru8)
+#
+# O que faz:
+#   1. Instala wireguard e wireguard-tools (apt) e carrega o modulo.
+#   2. Gera /etc/wireguard/server.key e server.pub (se faltarem) e cria
+#      /etc/wireguard/wg0.conf na porta P_WG (51820), rede 10.66.66.0/24,
+#      com NAT MASQUERADE — o sakaru8 anexa cada cliente como um peer
+#      com marcador "# <login> <validade>".
+#   3. Sobe wg-quick@wg0.
+#   4. Regras de INPUT/NAT para a porta.
+#
+# Se ja existir /etc/wireguard/wg0.conf, ele e mantido (os clientes vivem
+# nele); so a chave e gerada se faltar.
+#
+# Uso:  bash media/wireguard   (executado por setup.sh -> ins_wireguard)
+#       P_WG=51820 bash media/wireguard
+#===============================================================================
+set +e
+export DEBIAN_FRONTEND=noninteractive
+PORT="${P_WG:-51820}"
+log()  { echo -e "\e[32m[OK]\e[0m $*"; }
+info() { echo -e "\e[36m[..]\e[0m $*"; }
+warn() { echo -e "\e[33m[!!]\e[0m $*"; }
+
+command -v wg >/dev/null 2>&1 || apt-get install -y -qq wireguard wireguard-tools 2>/dev/null || true
+command -v wg >/dev/null 2>&1 || { warn "wireguard-tools nao instalado"; exit 1; }
+modprobe wireguard >/dev/null 2>&1 || true
+log "wireguard-tools: $(wg --version 2>/dev/null | head -1)"
+
+mkdir -p /etc/wireguard
+if [ ! -s /etc/wireguard/server.key ]; then
+    wg genkey > /etc/wireguard/server.key
+    chmod 600 /etc/wireguard/server.key
+    wg pubkey < /etc/wireguard/server.key > /etc/wireguard/server.pub
+    chmod 644 /etc/wireguard/server.pub
+    log "chave do servidor gerada"
+fi
+PUB=$(cat /etc/wireguard/server.pub)
+
+if [ ! -s /etc/wireguard/wg0.conf ]; then
+    cat > /etc/wireguard/wg0.conf <<EOF
+[Interface]
+PrivateKey = $(cat /etc/wireguard/server.key)
+ListenPort = ${PORT}
+Address = 10.66.66.1/24
+SaveConfig = false
+PostUp = iptables -A FORWARD -i %i -j ACCEPT; iptables -t nat -A POSTROUTING -s 10.66.66.0/24 -o eth0 -j MASQUERADE
+PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -t nat -D POSTROUTING -s 10.66.66.0/24 -o eth0 -j MASQUERADE
+EOF
+    chmod 600 /etc/wireguard/wg0.conf
+    log "wg0.conf criado (porta ${PORT}, 10.66.66.0/24)"
+else
+    log "/etc/wireguard/wg0.conf existente mantido"
+fi
+
+iptables -C INPUT -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p udp --dport "$PORT" -j ACCEPT
+iptables -t nat -C PREROUTING -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -t nat -I PREROUTING 1 -p udp --dport "$PORT" -j ACCEPT
+netfilter-persistent save >/dev/null 2>&1 || true
+
+systemctl enable --now "wg-quick@wg0" >/dev/null 2>&1 || systemctl restart "wg-quick@wg0" >/dev/null 2>&1 || true
+sleep 2
+if systemctl is-active --quiet "wg-quick@wg0"; then
+    log "wireguard ativo na porta ${PORT}/udp"
+else
+    warn "wg-quick@wg0 nao subiu — ver journalctl -u wg-quick@wg0"
+    exit 1
+fi

@@ -146,6 +146,20 @@
         "network": "tcp,udp"
       },
       "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "ss-grpc"}}
+    },
+    {
+      "listen": "127.0.0.1",
+      "port": 10009,
+      "protocol": "vless",
+      "settings": {
+        "decryption": "none",
+        "clients": [
+          {"id": "00000000-0000-0000-0000-000000000000", "email": "xray-grpc"
+#xray-grpc
+        }
+        ]
+      },
+      "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "xray-grpc"}}
     }
   ],
   "outbounds": [

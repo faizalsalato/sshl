@@ -323,9 +323,16 @@ init_ports() {
     P_NOOBZ=${P_NOOBZ:-8082}
     P_NOOBZ_SSL=${P_NOOBZ_SSL:-7443}
     P_API=${P_API:-3001}
+    # Novos servicos (ver media/trojan-go, media/shadowsocksr, media/wireguard).
+    # O trojan-go NAO pode usar a 443: ela e do Nginx (P_HTTPS). O gRPC do
+    # Xray (inbound 10009) e loopback-only, sem porta publica.
+    P_TRGO=${P_TRGO:-4433}
+    P_SSR=${P_SSR:-8388}
+    P_WG=${P_WG:-51820}
     export P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
            P_OVPN_TCP P_OVPN_UDP P_HYST P_DROPBEAR P_STUNNEL P_SLOWDNS \
-           P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API
+           P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API \
+           P_TRGO P_SSR P_WG
     # As etapas antigas leem estas variaveis; mantem em sincronia.
     SLOWDNS_PORT="$P_SLOWDNS"
     export SLOWDNS_PORT
@@ -339,7 +346,8 @@ save_ports() {
         local v
         for v in P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
                  P_OVPN_TCP P_OVPN_UDP P_HYST P_DROPBEAR P_STUNNEL \
-                 P_SLOWDNS P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API; do
+                 P_SLOWDNS P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API \
+                 P_TRGO P_SSR P_WG; do
             eval "echo \"$v=\${$v}\""
         done
     } > "$PORTS_FILE"
@@ -497,6 +505,10 @@ clear
     check_port "UDP Custom"    P_UDPCUSTOM   udp "udp-custom (escuta local)"        "udp-custom"
     check_port "NoobzVPN TLS"  P_NOOBZ_SSL   tcp "noobzvpns TLS"                    "noobzvpns"
     check_port "API"           P_API         tcp "API do gerenciador"               "node"
+    check_port "Trojan-Go"     P_TRGO        tcp "Trojan-Go (trgo)"                  "trojan-go"
+    check_port "ShadowsocksR"  P_SSR         tcp "ShadowsocksR (ssr)"                "ss-server"
+    check_port "ShadowsocksR"  P_SSR         udp "ShadowsocksR (ssr)"                "ss-server"
+    check_port "WireGuard"     P_WG          udp "WireGuard (wg)"                    "wg-quick"
 
     save_ports
     echo ""
@@ -1748,6 +1760,55 @@ fi
 print_success "Hysteria2 (UDP ${P_HYST})"
 }
 
+function ins_trojan_go(){
+clear
+print_install "Trojan-Go (trgo)"
+# Protocolo trgo da API (POST /trgo -> /usr/bin/sakaru5). Baixa o binario
+# p4gefau1t/trojan-go v0.10.6, gera uuid.txt + config.json na P_TRGO
+# (4433, nao 443: a 443 e do Nginx) e sobe o servico trojan-go.
+if [ -f "${SCRIPT_DIR}/media/trojan-go" ]; then
+    run_file "media/trojan-go"
+elif [ -f "${SCRIPT_DIR}/install-trojan-go.sh" ]; then
+    bash "${SCRIPT_DIR}/install-trojan-go.sh"
+else
+    print_error "Trojan-Go: instalador nao encontrado (media/trojan-go)"
+fi
+print_success "Trojan-Go (TCP ${P_TRGO})"
+}
+
+function ins_ssr(){
+clear
+print_install "ShadowsocksR (ssr)"
+# Protocolo ssr da API (POST /ssr -> /usr/bin/sakaru7). Instala o
+# shadowsocks-libev, cria /etc/shadowsocksr/config.json (porta P_SSR)
+# e o servico shadowsocksr. O ss-server nao aceita password como array,
+# por isso o sakaru7 guarda cada conta em /etc/shadowsocksr/users.db.
+if [ -f "${SCRIPT_DIR}/media/shadowsocksr" ]; then
+    run_file "media/shadowsocksr"
+elif [ -f "${SCRIPT_DIR}/install-shadowsocksr.sh" ]; then
+    bash "${SCRIPT_DIR}/install-shadowsocksr.sh"
+else
+    print_error "ShadowsocksR: instalador nao encontrado (media/shadowsocksr)"
+fi
+print_success "ShadowsocksR (TCP/UDP ${P_SSR})"
+}
+
+function ins_wireguard(){
+clear
+print_install "WireGuard (wg)"
+# Protocolo wg da API (POST /wg -> /usr/bin/sakaru8). Instala wireguard +
+# wireguard-tools, gera a chave do servidor, cria /etc/wireguard/wg0.conf
+# na porta P_WG e sobe wg-quick@wg0.
+if [ -f "${SCRIPT_DIR}/media/wireguard" ]; then
+    run_file "media/wireguard"
+elif [ -f "${SCRIPT_DIR}/install-wireguard.sh" ]; then
+    bash "${SCRIPT_DIR}/install-wireguard.sh"
+else
+    print_error "WireGuard: instalador nao encontrado (media/wireguard)"
+fi
+print_success "WireGuard (UDP ${P_WG})"
+}
+
 function ins_backup(){
 clear
 print_install "Instalando servidor de backup"
@@ -2327,6 +2388,9 @@ print_install "Ativando servicos"
     systemctl enable --now openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
     systemctl disable --now openvpn-server@vpn >/dev/null 2>&1 || true
     systemctl enable --now hysteria >/dev/null 2>&1 || true
+    systemctl enable --now trojan-go >/dev/null 2>&1 || true
+    systemctl enable --now shadowsocksr >/dev/null 2>&1 || true
+    systemctl enable --now "wg-quick@wg0" >/dev/null 2>&1 || true
     systemctl restart nginx >/dev/null 2>&1 || true
     systemctl restart xray >/dev/null 2>&1 || true
     systemctl restart cron >/dev/null 2>&1 || true
@@ -2376,6 +2440,9 @@ NOMES_ETAPAS=(
     "Vnstat"
     "OpenVPN"
     "Hysteria2 UDP 53"
+    "Trojan-Go (trgo)"
+    "ShadowsocksR (ssr)"
+    "WireGuard (wg)"
     "Backup automatico"
     "Swap"
     "Epro (limite de IP)"
@@ -2410,6 +2477,9 @@ FUNCS_ETAPAS=(
     ins_vnstat
     ins_openvpn
     ins_hysteria
+    ins_trojan_go
+    ins_ssr
+    ins_wireguard
     ins_backup
     ins_swab
     ins_epro

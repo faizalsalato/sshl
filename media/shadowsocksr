@@ -1,0 +1,94 @@
+#!/bin/bash
+#===============================================================================
+# ShadowsocksR (ssr-libev) — protocolo "ssr" (API POST /ssr -> /usr/bin/sakaru7)
+#
+# O que faz:
+#   1. Instala shadowsocks-libev (pacote do apt) e PARA o servico padrao
+#      (shadowsocks-libev), que escuta 127.0.0.1:8388 — a porta e nossa.
+#   2. Cria /etc/shadowsocksr/config.json (server_port P_SSR, padrao 8388,
+#      aes-256-gcm, protocol origin, obfs plain) e /etc/shadowsocksr/users.db.
+#   3. Cria o unit systemd shadowsocksr.service e o sobe.
+#   4. Regras de INPUT/NAT para a porta.
+#
+# Contas: o ss-server (libev) nao aceita password como array, por isso o
+# sakaru7 mantem UMA senha partilhada no config.json e regista cada conta
+# em /etc/shadowsocksr/users.db (login, senha, validade). Se ja existir
+# /etc/shadowsocksr/config.json, ele e mantido.
+#
+# Uso:  bash media/shadowsocksr   (executado por setup.sh -> ins_ssr)
+#       P_SSR=8388 bash media/shadowsocksr
+#===============================================================================
+set +e
+export DEBIAN_FRONTEND=noninteractive
+PORT="${P_SSR:-8388}"
+log()  { echo -e "\e[32m[OK]\e[0m $*"; }
+info() { echo -e "\e[36m[..]\e[0m $*"; }
+warn() { echo -e "\e[33m[!!]\e[0m $*"; }
+
+command -v ss-server >/dev/null 2>&1 || \
+    apt-get install -y -qq shadowsocks-libev 2>/dev/null || true
+command -v ss-server >/dev/null 2>&1 || { warn "shadowsocks-libev nao instalado"; exit 1; }
+log "ss-server: $(ss-server --version 2>/dev/null | head -1)"
+
+# O servico padrao escuta 127.0.0.1:8388 e rouba a porta.
+systemctl stop shadowsocks-libev >/dev/null 2>&1 || true
+systemctl disable shadowsocks-libev >/dev/null 2>&1 || true
+
+mkdir -p /etc/shadowsocksr
+if [ ! -s /etc/shadowsocksr/users.db ]; then
+    printf 'admin Perch2026test 2027-01-06\n' > /etc/shadowsocksr/users.db
+    chmod 600 /etc/shadowsocksr/users.db
+fi
+if [ ! -s /etc/shadowsocksr/config.json ]; then
+    cat > /etc/shadowsocksr/config.json <<EOF
+{
+  "server": "0.0.0.0",
+  "server_port": ${PORT},
+  "password": "Perch2026test",
+  "method": "aes-256-gcm",
+  "protocol": "origin",
+  "obfs": "plain",
+  "timeout": 300,
+  "fast_open": false,
+  "ipv6": true
+}
+EOF
+    chmod 600 /etc/shadowsocksr/config.json
+    log "config criado em /etc/shadowsocksr/config.json (porta ${PORT})"
+else
+    log "/etc/shadowsocksr/config.json existente mantido"
+fi
+
+iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp --dport "$PORT" -j ACCEPT
+iptables -C INPUT -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p udp --dport "$PORT" -j ACCEPT
+iptables -t nat -C PREROUTING -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -t nat -I PREROUTING 1 -p tcp --dport "$PORT" -j ACCEPT
+netfilter-persistent save >/dev/null 2>&1 || true
+
+cat > /etc/systemd/system/shadowsocksr.service <<'UNIT'
+[Unit]
+Description=ShadowsocksR server (ss-server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ss-server -c /etc/shadowsocksr/config.json
+Restart=on-failure
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload >/dev/null 2>&1
+systemctl enable --now shadowsocksr >/dev/null 2>&1 || systemctl restart shadowsocksr >/dev/null 2>&1 || true
+sleep 2
+if systemctl is-active --quiet shadowsocksr; then
+    log "shadowsocksr ativo na porta ${PORT}/tcp+udp"
+else
+    warn "shadowsocksr nao subiu — ver journalctl -u shadowsocksr"
+    exit 1
+fi

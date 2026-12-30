@@ -1,0 +1,134 @@
+#!/bin/bash
+#===============================================================================
+# Trojan-Go — protocolo "trgo" (API POST /trgo -> /usr/bin/sakaru5)
+#
+# O que faz:
+#   1. Baixa o binario oficial p4gefau1t/trojan-go (v0.10.6) para
+#      /usr/local/bin/trojan-go. O repositorio antigo e p4gefau1t (com 1),
+#      nao p4gefault.
+#   2. Gera /etc/trojan-go/uuid.txt (a senha partilhada devolvida ao cliente
+#      no link trojan-go://) e /etc/trojan-go/config.json na porta
+#      P_TRGO (4433 — a 443 ja e do Nginx), com TLS do /etc/xray/xray.crt.
+#   3. Cria o unit systemd trojan-go.service e o sobe.
+#   4. Regras de INPUT/NAT para a porta.
+#
+# Contas: o sakaru5 insere o login na lista "password" do config.json e a
+# validade em /etc/trojan-go/users.db (o JSON do trojan-go NAO aceita
+# comentarios, por isso o marcador de validade vive fora do config).
+# Se ja existir /etc/trojan-go/config.json, ele e mantido (as contas vivem
+# nele); so o uuid.txt e gerado se faltar.
+#
+# Uso:  bash media/trojan-go   (executado por setup.sh -> ins_trojan_go)
+#       P_TRGO=4433 bash media/trojan-go
+#===============================================================================
+set +e
+export DEBIAN_FRONTEND=noninteractive
+PORT="${P_TRGO:-4433}"
+log()  { echo -e "\e[32m[OK]\e[0m $*"; }
+info() { echo -e "\e[36m[..]\e[0m $*"; }
+warn() { echo -e "\e[33m[!!]\e[0m $*"; }
+
+if [ -x /usr/local/bin/trojan-go ]; then
+    log "trojan-go ja instalado: $(/usr/local/bin/trojan-go --version 2>/dev/null | head -1)"
+else
+    info "Baixando Trojan-Go oficial (p4gefau1t/trojan-go v0.10.6)..."
+    tmp="/tmp/trojan-go-linux-amd64.zip.$$"
+    if curl -fsSL --retry 2 --max-time 180 -o "$tmp" \
+        "https://github.com/p4gefau1t/trojan-go/releases/download/v0.10.6/trojan-go-linux-amd64.zip" 2>/dev/null; then
+        if head -c 4 "$tmp" | grep -q $'\x50\x4b\x03\x04'; then
+            python3 - "$tmp" <<'PY'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extract("trojan-go", "/tmp")
+PY
+            if [ -f /tmp/trojan-go ]; then
+                install -m 755 /tmp/trojan-go /usr/local/bin/trojan-go
+                log "trojan-go instalado: $(/usr/local/bin/trojan-go --version 2>/dev/null | head -1)"
+            else
+                warn "zip baixado mas sem o binario trojan-go"
+            fi
+        else
+            warn "download do trojan-go nao e um zip valido"
+        fi
+    else
+        warn "falha ao baixar trojan-go (rede ou release indisponivel)"
+    fi
+    rm -f "$tmp" /tmp/trojan-go
+fi
+
+mkdir -p /etc/trojan-go
+if [ ! -s /etc/trojan-go/uuid.txt ]; then
+    cat /proc/sys/kernel/random/uuid > /etc/trojan-go/uuid.txt
+    chmod 600 /etc/trojan-go/uuid.txt
+    log "uuid partilhado gerado em /etc/trojan-go/uuid.txt"
+fi
+
+if [ ! -s /etc/trojan-go/config.json ]; then
+    [ -f /etc/xray/xray.crt ] || { warn "falta /etc/xray/xray.crt — rode a etapa do certificado primeiro"; exit 1; }
+    [ -f /etc/xray/xray.key ] || { warn "falta /etc/xray/xray.key — rode a etapa do certificado primeiro"; exit 1; }
+    python3 - "$PORT" <<'PY'
+import json, sys
+cfg = {
+    "run_type": "server",
+    "local_addr": "0.0.0.0",
+    "local_port": int(sys.argv[1]),
+    "remote_addr": "127.0.0.1",
+    "remote_port": 80,
+    "password": [open('/etc/trojan-go/uuid.txt').read().strip()],
+    "ssl": {
+        "key": "/etc/xray/xray.key",
+        "cert": "/etc/xray/xray.crt",
+        "sni": "usa.checker.mobi",
+        "alpn": ["http/1.1"],
+        "fallback_addr": "127.0.0.1",
+        "fallback_port": 80,
+        "verify_peer_cert": False,
+        "verify_peer_cert_by_client": False
+    },
+    "tcp": {"no_delay": True, "keep_alive": True, "keep_alive_period": 60, "reuseport": True},
+    "websocket": {
+        "enabled": True,
+        "path": "/trojango",
+        "early_data_header": "Sec-WebSocket-Protocol",
+        "max_early_data": 2048,
+        "host": "usa.checker.mobi"
+    },
+    "mux": {"enabled": False, "concurrency": 8, "idle_timeout": 60}
+}
+open('/etc/trojan-go/config.json', 'w').write(json.dumps(cfg, indent=2) + "\n")
+print('config criado em /etc/trojan-go/config.json (porta %s)' % sys.argv[1])
+PY
+    chmod 600 /etc/trojan-go/config.json
+else
+    log "/etc/trojan-go/config.json existente mantido"
+fi
+
+iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp --dport "$PORT" -j ACCEPT
+iptables -t nat -C PREROUTING -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -t nat -I PREROUTING 1 -p tcp --dport "$PORT" -j ACCEPT
+netfilter-persistent save >/dev/null 2>&1 || true
+
+cat > /etc/systemd/system/trojan-go.service <<'UNIT'
+[Unit]
+Description=Trojan-Go Server
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/trojan-go -config /etc/trojan-go/config.json
+Restart=on-failure
+RestartSec=2
+User=root
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload >/dev/null 2>&1
+systemctl enable --now trojan-go >/dev/null 2>&1 || systemctl restart trojan-go >/dev/null 2>&1 || true
+sleep 2
+if systemctl is-active --quiet trojan-go; then
+    log "trojan-go ativo na porta ${PORT}/tcp"
+else
+    warn "trojan-go nao subiu — ver journalctl -u trojan-go"
+    exit 1
+fi
