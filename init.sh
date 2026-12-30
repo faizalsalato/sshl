@@ -139,7 +139,7 @@ fi
 
 echo -e "${GREEN}[6/8] Recarregando servicos...${NC}"
 systemctl daemon-reload
-for svc in nginx xray ws dropbear stunnel4 squid server client ssh; do
+for svc in nginx xray ws dropbear stunnel4 squid server client ssh hysteria; do
     systemctl restart "$svc" >/dev/null 2>&1 || true
 done
 
@@ -150,7 +150,8 @@ done
 for port in 53 2200 5300 7100 7200 7300; do
     iptables -C INPUT -p udp --dport "$port" -j ACCEPT 2>/dev/null || iptables -A INPUT -p udp --dport "$port" -j ACCEPT
 done
-# Porta 53 UDP pertence ao OpenVPN: garante que NAO seja desviada pelo udp-custom DNAT (1:65535->36712)
+# Porta 53 UDP pertence ao Hysteria2 (media/hysteria, nao ao OpenVPN): garante
+# que NAO seja desviada pelo udp-custom DNAT (1:65535->36712)
 iptables -t nat -C PREROUTING -p udp --dport 53 -j ACCEPT 2>/dev/null || iptables -t nat -I PREROUTING 1 -p udp --dport 53 -j ACCEPT
 netfilter-persistent save >/dev/null 2>&1 || true
 

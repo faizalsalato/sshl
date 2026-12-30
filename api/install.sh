@@ -99,11 +99,11 @@ fi
 chmod 644 "${API_DIR}/server.js"
 
 # 2b. Instalar os wrappers sakaru* em /usr/bin
-# server.js executa /usr/bin/sakaru, /usr/bin/sakaru2 ... /usr/bin/sakaru13.
+# server.js executa /usr/bin/sakaru, /usr/bin/sakaru2 ... /usr/bin/sakaru14.
 # Sem eles a API sobe mas toda chamada de protocolo falha.
 log_info "Instalando wrappers sakaru* em /usr/bin..."
 SAKARU_FALTANDO=0
-for n in "" 2 3 4 5 6 7 8 9 10 11 12 13; do
+for n in "" 2 3 4 5 6 7 8 9 10 11 12 13 14; do
     nome="sakaru${n}"
     destino="/usr/bin/${nome}"
     if [ -f "${SCRIPT_DIR}/${nome}" ]; then
@@ -116,7 +116,7 @@ done
 if [ "$SAKARU_FALTANDO" -eq 1 ]; then
     log_err "Alguns wrappers sakaru* nao foram instalados â€” a API vai falhar nesses protocolos."
 else
-    log_ok "13 wrappers sakaru* instalados em /usr/bin"
+    log_ok "14 wrappers sakaru* instalados em /usr/bin"
 fi
 
 # 3. Criar package.json se nao existir

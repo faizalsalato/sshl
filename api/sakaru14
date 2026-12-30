@@ -1,0 +1,71 @@
+#!/bin/bash
+# sakaru14 v1.0 - Hysteria2 (UDP 53) + salvar config
+# Uso: sakaru14 <login> <dias>
+# O Hysteria2 2.14.1 so aceita userpass INLINE no config.yaml (userpassFile
+# e authFile dao "invalid config: auth.userpass: empty auth userpass").
+# Por isso este script edita o mapa "userpass:" do config, faz backup,
+# reinicia o servico e so confirma se o servico ficar ativo; se cair,
+# restaura o backup. A validade nao existe no Hysteria: fica em
+# /etc/hysteria/users.db ("login expiracao"), usado pelo GET /hy2.
+export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
+set -euo pipefail
+login="${1:-}"; dias="${2:-}"
+[[ -z "$login" || -z "$dias" ]] && { echo "ERRO|USO: sakaru14 <login> <dias>"; exit 1; }
+[[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
+[[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
+
+IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || cat /etc/xray/ipvps 2>/dev/null || echo "127.0.0.1")
+DOMAIN=$(cat /etc/xray/domain 2>/dev/null || hostname -f)
+EXP=$(date -d "$dias days" +"%Y-%m-%d")
+CREATED=$(date -d "0 days" +"%Y-%m-%d")
+CFG=/etc/hysteria/config.yaml
+DB=/etc/hysteria/users.db
+
+[ -f "$CFG" ] || { echo "ERRO|config do hysteria nao existe ($CFG)"; exit 4; }
+grep -qE '^  userpass:' "$CFG" || { echo "ERRO|bloco userpass nao encontrado no config"; exit 4; }
+
+# Duplicidade: so conta a linha do mapa, no formato exato que este script grava.
+if grep -qF "    $login:" "$CFG" 2>/dev/null; then
+    echo "ERRO|usuario $login ja existe"; exit 3
+fi
+
+PORT=$(sed -nE 's/^listen:[[:space:]]*:([0-9]+).*/\1/p' "$CFG" | head -1)
+PORT=${PORT:-53}
+PASS=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+
+cp -f "$CFG" "$CFG.bak" 2>/dev/null || true
+sed -i "/^  userpass:/a\    $login: \"$PASS\"" "$CFG"
+
+if ! systemctl restart hysteria >/dev/null 2>&1 || ! systemctl is-active --quiet hysteria; then
+    cp -f "$CFG.bak" "$CFG" 2>/dev/null || true
+    systemctl restart hysteria >/dev/null 2>&1 || true
+    echo "ERRO|hysteria nao subiu apos insercao, config revertido"; exit 4
+fi
+
+mkdir -p /etc/hysteria
+echo "$login $EXP" >> "$DB"
+chmod 600 "$DB" 2>/dev/null || true
+
+link="hysteria2://$login:$PASS@$DOMAIN:$PORT?sni=$DOMAIN&insecure=1#HY2_$login"
+
+mkdir -p /home/vps/public_html; chmod 755 /home/vps/ 2>/dev/null; chmod 755 /home/vps/public_html/ 2>/dev/null
+cat > /home/vps/public_html/hy2-$login.txt << END
+====================================================================
+              HYSTERIA2 UDP $PORT - blaylook VPN
+====================================================================
+Remarks     : ${login}
+Dominio     : ${DOMAIN}
+IP          : ${IP}
+Port        : ${PORT} (UDP)
+Senha       : ${PASS}
+Criado      : ${CREATED}
+Expira      : ${EXP}
+====================================================================
+Link        : ${link}
+====================================================================
+Config URL  : https://${IP}:8445/hy2-${login}.txt
+====================================================================
+END
+chown www-data:www-data /home/vps/public_html/hy2-$login.txt 2>/dev/null || true
+
+echo "SUCESSO|$login|$PASS|$EXP|$IP|$DOMAIN|$link"

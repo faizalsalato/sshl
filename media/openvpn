@@ -18,11 +18,15 @@
 # trafego.
 #
 # Este script substitui os dois. Uma PKI, um certificado de servidor, uma
-# chave tls-crypt, tres listeners gerados do mesmo template:
+# chave tls-crypt, dois listeners gerados do mesmo template:
 #
 #   1194/tcp  -> 10.6.0.0/24
 #   2200/udp  -> 10.7.0.0/24
-#   53/udp    -> 10.66.66.0/24   (DCO, ultra-fast)
+#
+# A 53/udp NAO e mais do OpenVPN: pertence ao Hysteria2 (media/hysteria).
+# O instalador antigo criava ainda o terceiro listener (vpn.conf, 53/udp)
+# e o cliente udp53.ovpn; ambos foram retirados. Quem rodar esta versao
+# deve parar e desativar o openvpn-server@vpn, senao os dois disputam a 53.
 #
 # Autenticacao: login do sistema via PAM (verify-client-cert none +
 # username-as-common-name). O cliente NAO precisa de certificado proprio —
@@ -44,11 +48,11 @@ SERVER_CERT_NAME=vpn-server-2026
 # OpenVPN sem editar este arquivo.
 PORT_TCP="${P_OVPN_TCP:-1194}"
 PORT_UDP="${P_OVPN_UDP:-2200}"
-PORT_DNS="${P_OVPN_DNS:-53}"
+# Sem PORT_DNS: a 53/udp e do Hysteria2 (P_HYST). Mantido o nome so no
+# comentario para nao quebrar scripts antigos que exportam P_OVPN_DNS.
 
 NET_TCP=10.6.0.0
 NET_UDP=10.7.0.0
-NET_DNS=10.66.66.0
 MASK=255.255.255.0
 
 log()  { echo -e "\e[32m[OK]\e[0m $*"; }
@@ -522,10 +526,13 @@ write_server_config() {
     log "config $name.conf -> $port/$proto ($net)"
 }
 
-info "Escrevendo as tres configuracoes..."
+info "Escrevendo as duas configuracoes..."
 write_server_config server-tcp "$PORT_TCP" tcp "$NET_TCP"
 write_server_config server-udp "$PORT_UDP" udp "$NET_UDP"
-write_server_config vpn        "$PORT_DNS" udp "$NET_DNS"
+# 53/udp: desliga o listener antigo, se ainda existir. A porta fica livre
+# para o Hysteria2 (media/hysteria), que o setup instala logo a seguir.
+systemctl disable --now openvpn-server@vpn >/dev/null 2>&1 || true
+rm -f "$SRV/vpn.conf" "$SRV/vpn.conf.bak."* 2>/dev/null || true
 
 #------------------------------------------------------------------------------
 # 6. NAT — a parte que faltava
@@ -538,7 +545,7 @@ echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/99-openvpn.conf
 sysctl -p /etc/sysctl.d/99-openvpn.conf >/dev/null 2>&1
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1
 
-for net in "$NET_TCP/24" "$NET_UDP/24" "$NET_DNS/24"; do
+for net in "$NET_TCP/24" "$NET_UDP/24"; do
     iptables -t nat -C POSTROUTING -s "$net" -o "$WAN_IF" -j MASQUERADE 2>/dev/null \
         || iptables -t nat -A POSTROUTING -s "$net" -o "$WAN_IF" -j MASQUERADE
     iptables -C FORWARD -s "$net" -j ACCEPT 2>/dev/null \
@@ -548,28 +555,28 @@ for net in "$NET_TCP/24" "$NET_UDP/24" "$NET_DNS/24"; do
     log "NAT $net -> $WAN_IF"
 done
 
-# portas de entrada
+# portas de entrada (a 53/udp e aberta pelo instalador do Hysteria2)
 iptables -C INPUT -p tcp --dport "$PORT_TCP" -j ACCEPT 2>/dev/null \
     || iptables -I INPUT -p tcp --dport "$PORT_TCP" -j ACCEPT
 iptables -C INPUT -p udp --dport "$PORT_UDP" -j ACCEPT 2>/dev/null \
     || iptables -I INPUT -p udp --dport "$PORT_UDP" -j ACCEPT
-iptables -C INPUT -p udp --dport "$PORT_DNS" -j ACCEPT 2>/dev/null \
-    || iptables -I INPUT -p udp --dport "$PORT_DNS" -j ACCEPT
 
 netfilter-persistent save >/dev/null 2>&1 || iptables-save > /etc/iptables/rules.v4
 systemctl enable netfilter-persistent >/dev/null 2>&1
 log "regras persistidas em /etc/iptables/rules.v4"
 
 #------------------------------------------------------------------------------
-# 7. Liberar a 53/udp (conflito com udp-custom / systemd-resolved)
+# 7. Liberar a 53/udp para o Hysteria2 (conflito com udp-custom / systemd-resolved)
 #------------------------------------------------------------------------------
+# A 53 agora pertence ao Hysteria2 (media/hysteria), nao ao OpenVPN. As mesmas
+# precaucoes valem: o systemd-resolved nao pode segurar a 53 nem o udp-custom.
 if systemctl is-active systemd-resolved >/dev/null 2>&1; then
     mkdir -p /etc/systemd/resolved.conf.d
     printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/99-no-stub.conf
     systemctl restart systemd-resolved >/dev/null 2>&1
 fi
 # So mexe no udp-custom se ele REALMENTE estiver segurando a 53. Ele normalmente
-# escuta na 36712 (SSH-over-UDP) e nao tem nada a ver com o OpenVPN — desligar
+# escuta na 36712 (SSH-over-UDP) e nao tem nada a ver com o Hysteria — desligar
 # sem necessidade derruba o SSH-over-UDP dos clientes.
 if systemctl is-active --quiet udp-custom 2>/dev/null; then
     if ss -ulnp 2>/dev/null | grep -qE 'udp-custom.*:53\b|:53\b.*udp-custom'; then
@@ -623,7 +630,8 @@ write_client() {
 info "Gerando configs de cliente..."
 write_client tcp "$PORT_TCP" /etc/openvpn/tcp.ovpn "tcp-client"
 write_client udp "$PORT_UDP" /etc/openvpn/udp.ovpn
-write_client udp "$PORT_DNS" /etc/openvpn/udp53.ovpn
+# Sem udp53.ovpn: a 53/udp e do Hysteria2, nao do OpenVPN.
+rm -f /etc/openvpn/udp53.ovpn /var/www/html/udp53.ovpn 2>/dev/null || true
 # 8081 e o nginx stream que chega na 1194 (OpenVPN "over WS" na documentacao).
 # A 443 e do SSLH/nginx (TLS -> xray), nao do OpenVPN: apontar um .ovpn para la
 # so gera confusao, porque o handshake nunca chega ao OpenVPN.
@@ -634,7 +642,7 @@ mkdir -p /var/www/html
 cp -f /etc/openvpn/*.ovpn /var/www/html/ 2>/dev/null
 # Os .ovpn saem com chmod 600 acima; sem isto o nginx nao os serve (403).
 chmod 644 /var/www/html/*.ovpn 2>/dev/null
-cd /var/www/html && zip -q Kyt-Project.zip tcp.ovpn udp.ovpn udp53.ovpn ssl.ovpn ws-ssl.ovpn >/dev/null 2>&1
+cd /var/www/html && zip -q Kyt-Project.zip tcp.ovpn udp.ovpn ssl.ovpn ws-ssl.ovpn >/dev/null 2>&1
 chmod 644 /var/www/html/Kyt-Project.zip 2>/dev/null
 # Pagina de download na raiz (no lugar do 403/Welcome): o repo traz
 # media/openvpn-index.html; os links sao absolutos e funcionam na raiz.
@@ -649,11 +657,11 @@ done
 log "configs em /etc/openvpn/ e /var/www/html/"
 
 #------------------------------------------------------------------------------
-# 9. Subir as tres instancias
+# 9. Subir as duas instancias
 #------------------------------------------------------------------------------
 info "Subindo as instancias..."
 systemctl daemon-reload >/dev/null 2>&1
-for inst in server-tcp server-udp vpn; do
+for inst in server-tcp server-udp; do
     systemctl enable "openvpn-server@$inst" >/dev/null 2>&1
     systemctl restart "openvpn-server@$inst" >/dev/null 2>&1
 done
@@ -663,7 +671,7 @@ echo ""
 echo "============================================================"
 echo "  OPENVPN UNIFICADO"
 echo "============================================================"
-for inst in server-tcp server-udp vpn; do
+for inst in server-tcp server-udp; do
     st=$(systemctl is-active "openvpn-server@$inst" 2>/dev/null)
     if [ "$st" = "active" ]; then
         printf "  OK   %-12s %s\n" "$inst" "$st"
@@ -676,9 +684,10 @@ echo ""
 echo "  PKI ......... $PKI (CA CN=vpn-ca)"
 echo "  servidor .... $SERVER_CERT_NAME"
 echo "  tls-crypt ... $TLSCRYPT (unica)"
-echo "  redes ....... $NET_TCP/24 (tcp) | $NET_UDP/24 (udp) | $NET_DNS/24 (53)"
+echo "  redes ....... $NET_TCP/24 (tcp) | $NET_UDP/24 (udp)"
+echo "  53/udp ...... Hysteria2 (media/hysteria), nao OpenVPN"
 echo ""
-echo "  clientes: /etc/openvpn/{tcp,udp,udp53}.ovpn"
+echo "  clientes: /etc/openvpn/{tcp,udp}.ovpn"
 echo "  login: usuario e senha do sistema (PAM)"
 echo ""
 echo "  novo usuario de VPN = novo usuario do sistema:"

@@ -1,0 +1,125 @@
+#!/bin/bash
+#===============================================================================
+# Hysteria2 na 53/udp — substitui o OpenVPN UDP 53
+#
+# A 53/udp NAO e mais do OpenVPN (openvpn-server@vpn). Este script:
+#   1. Desliga e desativa o openvpn-server@vpn (se existir), para a porta
+#      ficar livre.
+#   2. Baixa o binario oficial Hysteria2 (github.com/apernet/hysteria)
+#      para /usr/local/bin/hysteria.
+#   3. Cria /etc/hysteria/config.yaml com userpass inline (o 2.14.1 recusa
+#      userpassFile/authFile: "invalid config: auth.userpass: empty
+#      auth.userpass"). As contas entram no config.yaml como mapa
+#      "login: senha", via /usr/bin/sakaru14 (API POST /hy2), que faz
+#      backup, edita e reinicia o servico.
+#   4. Cria o unit systemd hysteria.service e o sobe na porta P_HYST (53).
+#
+# TLS: reutiliza /etc/xray/xray.crt e /etc/xray/xray.key, o mesmo par que o
+# Xray usa. A SAN do certificado e o dominio de /etc/xray/domain; o cliente
+# pode precisar de insecure se o SNI nao bater. Se ja existir
+# /etc/hysteria/config.yaml, ele e mantido (so o unit e recriado).
+#
+# Uso:  bash media/hysteria   (executado por setup.sh -> ins_hysteria)
+#       P_HYST=53 bash media/hysteria
+#===============================================================================
+set +e
+export DEBIAN_FRONTEND=noninteractive
+PORT="${P_HYST:-53}"
+
+log()  { echo -e "\e[32m[OK]\e[0m $*"; }
+info() { echo -e "\e[36m[..]\e[0m $*"; }
+warn() { echo -e "\e[33m[!!]\e[0m $*"; }
+
+# 1. A 53 sai do OpenVPN
+info "Desligando o OpenVPN UDP 53 (openvpn-server@vpn)..."
+systemctl disable --now openvpn-server@vpn >/dev/null 2>&1 || true
+rm -f /etc/openvpn/server/vpn.conf /etc/openvpn/udp53.ovpn >/dev/null 2>&1 || true
+
+# 2. Binario oficial
+if [ -x /usr/local/bin/hysteria ]; then
+    log "hysteria ja instalado: $(/usr/local/bin/hysteria version 2>/dev/null | head -1)"
+else
+    info "Baixando Hysteria2 oficial..."
+    TAG=$(curl -fsSL --max-time 15 https://api.github.com/repos/apernet/hysteria/releases/latest 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')
+    [ -z "$TAG" ] && TAG="app/v2.14.1"
+    URL="https://github.com/apernet/hysteria/releases/download/${TAG}/hysteria-linux-amd64"
+    tmp="/tmp/hysteria-linux-amd64.$$"
+    if curl -fsSL --retry 2 -o "$tmp" "$URL" 2>/dev/null || wget -q -O "$tmp" "$URL" 2>/dev/null; then
+        if head -c 4 "$tmp" | grep -q $'\x7fELF'; then
+            install -m 755 "$tmp" /usr/local/bin/hysteria
+            log "hysteria instalado: $(/usr/local/bin/hysteria version 2>/dev/null | head -1)"
+        else
+            warn "download do hysteria nao e um binario ELF (tag $TAG?)"
+        fi
+    else
+        warn "falha ao baixar $URL (tag $TAG)"
+    fi
+    rm -f "$tmp"
+fi
+
+# 3. Config (mantido se ja existir: as contas vivem aqui)
+mkdir -p /etc/hysteria
+if [ ! -s /etc/hysteria/config.yaml ]; then
+    # Sem senha fixa no repositorio: o usuario de teste ganha uma senha
+    # aleatoria na instalacao, guardada so neste servidor (chmod 600).
+    HY_PASS="$(openssl rand -hex 12 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-24)"
+    printf 'hytest:%s\n' "$HY_PASS" > /root/.hysteria-test-cred
+    chmod 600 /root/.hysteria-test-cred
+    cat > /etc/hysteria/config.yaml <<YAML
+listen: :${PORT}
+tls:
+  cert: /etc/xray/xray.crt
+  key: /etc/xray/xray.key
+auth:
+  type: userpass
+  userpass:
+    hytest: "${HY_PASS}"
+bandwidth:
+  up: 1000 mbps
+  down: 1000 mbps
+masquerade:
+  type: proxy
+  proxy:
+    url: https://example.com
+    rewriteHost: true
+fastOpen: true
+quic:
+  congestion: bbr
+YAML
+    chmod 600 /etc/hysteria/config.yaml
+    log "config criado em /etc/hysteria/config.yaml (listen :${PORT}); credencial de teste em /root/.hysteria-test-cred"
+else
+    log "/etc/hysteria/config.yaml existente mantido"
+fi
+
+# 4. Firewall (INPUT) e NAT: a 53 nao pode cair no DNAT do udp-custom
+iptables -C INPUT -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p udp --dport "$PORT" -j ACCEPT
+iptables -t nat -C PREROUTING -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
+    || iptables -t nat -I PREROUTING 1 -p udp --dport "$PORT" -j ACCEPT
+netfilter-persistent save >/dev/null 2>&1 || true
+
+# 5. Unit systemd
+cat > /etc/systemd/system/hysteria.service <<'UNIT'
+[Unit]
+Description=Hysteria2 server (UDP 53)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hysteria server -c /etc/hysteria/config.yaml --disable-update-check
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload >/dev/null 2>&1
+systemctl enable --now hysteria >/dev/null 2>&1 || systemctl restart hysteria >/dev/null 2>&1 || true
+sleep 2
+if systemctl is-active --quiet hysteria; then
+    log "hysteria ativo na UDP $PORT"
+else
+    warn "hysteria nao subiu; ver journalctl -u hysteria"
+fi

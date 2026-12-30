@@ -212,6 +212,11 @@ const PROTOCOLS = {
   // porque o arquivo tem blocos <ca> e <tls-crypt> multilinha que quebrariam
   // o split('|').
   openvpn:{ script: '/usr/bin/sakaru13',args: 'lpdm',map: p => ({ status:p[0], usuario:p[1], senha:p[2], expiracao:p[3], ip:p[4], dominio:p[5], config_b64:p[6], modo:p[7], url_tcp:p[8], url_udp:p[9], url_ws:p[10] }) },
+  // Hysteria2 na 53/udp. O sakaru14 gera a senha (UUID), grava o mapa
+  // userpass inline do /etc/hysteria/config.yaml e devolve o link
+  // hysteria2://... com insecure=1 (certificado reutilizado do Xray).
+  // A validade fica em /etc/hysteria/users.db, nao no config do Hysteria.
+  hy2:    { script: '/usr/bin/sakaru14',args: 'ld',  map: p => ({ status:p[0], usuario:p[1], password:p[2], expiracao:p[3], ip:p[4], dominio:p[5], link:p[6] }) },
 };
 
 // ──────────────────────────────────────────────
@@ -291,6 +296,12 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
       sstp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets']],
       grpc:  [delRange('###'),['systemctl','restart','xray']],
       openvpn:[['/usr/local/sbin/ovpn-user','del',login]],
+      // Hysteria: remove a linha do mapa userpass no config.yaml e do DB de
+      // validade, depois reinicia. O sakaru14 grava "    login: \"senha\"" no
+      // config; a regex abaixo e a mesma do insert.
+      hy2:    [['sed','-i','/^    '+login+': /d','/etc/hysteria/config.yaml'],
+               ['sed','-i','/^'+login+' /d','/etc/hysteria/users.db'],
+               ['systemctl','restart','hysteria']],
     };
     const queue = cmds[name] || [['echo','ok']];
     function execQueue(i) {
@@ -315,6 +326,13 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
       execFile('chage', ['-E', exp, login], (err) => {
         if (err) return res.status(500).json({ erro: 'Falha ao renovar' });
         res.json({ status:'SUCESSO', conta:login, nova_expiracao:exp });
+      });
+    } else if (name === 'hy2') {
+      // Hysteria: so a validade, em /etc/hysteria/users.db. A senha do
+      // cliente continua a mesma; o config.yaml nao muda.
+      execFile('sh', ['-c', 'sed -i "/^'+login+' /d" /etc/hysteria/users.db; echo "'+login+' '+exp+'" >> /etc/hysteria/users.db'], (err) => {
+        if (err) return res.status(500).json({ erro: 'Falha ao renovar' });
+        res.json({ status:'SUCESSO', usuario:login, nova_expiracao:exp });
       });
     } else if (name === 'openvpn') {
       // Renova so a validade; a senha do cliente continua a mesma.
@@ -354,6 +372,16 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
         });
         res.json(users);
       });
+    } else if (name === 'hy2') {
+      // Listagem vem do DB de validade que o sakaru14 mantem; o config.yaml
+      // so tem login+senha, sem data.
+      execFile('sh', ['-c', 'grep -v "^#" /etc/hysteria/users.db 2>/dev/null | grep -v "^$"'], (err, out) => {
+        const users = (out||'').trim().split('\n').filter(Boolean).map(l => {
+          const c = l.trim().split(/\s+/);
+          return { usuario:c[0], expiracao:c[1]||'?' };
+        });
+        res.json(users);
+      });
     } else if (name === 'openvpn') {
       execFile('/usr/local/sbin/ovpn-user', ['list'], { timeout: 10000 }, (err, out) => {
         const users = (out||'').trim().split('\n').slice(1).filter(Boolean).map(l => {
@@ -388,6 +416,10 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
           const m = out.match(/Account expires.*: (.*)/);
           res.json({ usuario:login, existe:true, expiracao:m?m[1].trim():'never' });
         });
+      });
+    } else if (name === 'hy2') {
+      execFile('sh', ['-c', 'grep -q "^    '+login+': " /etc/hysteria/config.yaml 2>/dev/null && echo found || echo not'], (err, out) => {
+        res.json({ usuario:login, existe:out.trim()==='found' });
       });
     } else if (name === 'openvpn') {
       execFile('/usr/local/sbin/ovpn-user', ['check', login], { timeout: 10000 }, (err, out) => {

@@ -312,7 +312,9 @@ init_ports() {
     P_WSS3=${P_WSS3:-2096}
     P_OVPN_TCP=${P_OVPN_TCP:-1194}
     P_OVPN_UDP=${P_OVPN_UDP:-2200}
-    P_OVPN_DNS=${P_OVPN_DNS:-53}
+    # A 53/udp e do Hysteria2 (media/hysteria), nao do OpenVPN. O nome antigo
+    # P_OVPN_DNS segue aceito como alias, para nao quebrar /etc/ports.
+    P_HYST=${P_HYST:-${P_OVPN_DNS:-53}}
     P_DROPBEAR=${P_DROPBEAR:-109}
     P_STUNNEL=${P_STUNNEL:-444}
     P_SLOWDNS=${P_SLOWDNS:-5300}
@@ -322,7 +324,7 @@ init_ports() {
     P_NOOBZ_SSL=${P_NOOBZ_SSL:-7443}
     P_API=${P_API:-3001}
     export P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
-           P_OVPN_TCP P_OVPN_UDP P_OVPN_DNS P_DROPBEAR P_STUNNEL P_SLOWDNS \
+           P_OVPN_TCP P_OVPN_UDP P_HYST P_DROPBEAR P_STUNNEL P_SLOWDNS \
            P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API
     # As etapas antigas leem estas variaveis; mantem em sincronia.
     SLOWDNS_PORT="$P_SLOWDNS"
@@ -336,7 +338,7 @@ save_ports() {
         echo "# Editar aqui e rodar o setup de novo reaplica as portas."
         local v
         for v in P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
-                 P_OVPN_TCP P_OVPN_UDP P_OVPN_DNS P_DROPBEAR P_STUNNEL \
+                 P_OVPN_TCP P_OVPN_UDP P_HYST P_DROPBEAR P_STUNNEL \
                  P_SLOWDNS P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API; do
             eval "echo \"$v=\${$v}\""
         done
@@ -490,7 +492,7 @@ clear
     check_port "Stunnel"       P_STUNNEL     tcp "SSH over TLS"                     "stunnel"
     check_port "OpenVPN TCP"   P_OVPN_TCP    tcp "OpenVPN TCP"                      "openvpn"
     check_port "OpenVPN UDP"   P_OVPN_UDP    udp "OpenVPN UDP"                      "openvpn"
-    check_port "OpenVPN DNS"   P_OVPN_DNS    udp "OpenVPN disfarcado de DNS"        "openvpn"
+    check_port "Hysteria2"     P_HYST        udp "Hysteria2 disfarcado de DNS"      "hysteria"
     check_port "SlowDNS"       P_SLOWDNS     udp "dnstt (SlowDNS)"                  "dnstt-server"
     check_port "UDP Custom"    P_UDPCUSTOM   udp "udp-custom (escuta local)"        "udp-custom"
     check_port "NoobzVPN TLS"  P_NOOBZ_SSL   tcp "noobzvpns TLS"                    "noobzvpns"
@@ -557,7 +559,7 @@ clear
     echo "  Servicos ativos agora:"
     local s st
     for s in ssh nginx xray openvpn-server@server-tcp openvpn-server@server-udp \
-             openvpn-server@vpn dropbear stunnel4 server client udp-custom noobzvpns; do
+             hysteria dropbear stunnel4 server client udp-custom noobzvpns; do
         st=$(systemctl is-active "$s" 2>/dev/null)
         [ "$st" = "active" ] && echo -e "    ${green}ativo${NC}   $s"
     done
@@ -1704,15 +1706,16 @@ function ins_openvpn(){
 clear
 print_install "Instalando OpenVPN"
 # Instalador unificado: uma PKI, um certificado de servidor, uma chave
-# tls-crypt e os tres listeners (1194/tcp, 2200/udp, 53/udp) de uma vez.
+# tls-crypt e os dois listeners (1194/tcp, 2200/udp) de uma vez. A 53/udp
+# e do Hysteria2 (ins_hysteria), nao do OpenVPN.
 # Antes eram dois instaladores com PKIs diferentes, e nenhum dos dois criava
 # as regras de NAT — o tunel subia mas nao passava trafego.
 run_file "media/openvpn"
 # No Ubuntu 24.04 nao existe /etc/init.d/openvpn; o servico e systemd.
 systemctl restart openvpn >/dev/null 2>&1 || true
-# Os tres listeners do template unificado.
+# Os dois listeners do template unificado (a 53/udp fica fora: Hysteria2).
 systemctl restart openvpn-server@server-tcp openvpn-server@server-udp \
-    openvpn-server@vpn >/dev/null 2>&1 || true
+    >/dev/null 2>&1 || true
 # A autenticacao NAO e mais por PAM. O plugin PAM so aceita usuario do sistema,
 # e o painel cria usuarios que existem apenas no config.json do Xray — entao
 # todo usuario criado no painel levava AUTH_FAILED no OpenVPN. A base agora e
@@ -1727,18 +1730,22 @@ else
 fi
 }
 
-function ins_openvpn_udp53(){
+function ins_hysteria(){
 clear
-print_install "OpenVPN UDP 53"
-# A 53/udp ja e criada pelo instalador unificado (ins_openvpn). Este passo
-# existe so para manter a numeracao dos steps e garantir que as tres
-# instancias estao de pe; o script e idempotente.
-if [ -f "${SCRIPT_DIR}/media/openvpn" ]; then
-    run_file "media/openvpn"
-elif [ -f "${SCRIPT_DIR}/install-openvpn-udp53.sh" ]; then
-    bash "${SCRIPT_DIR}/install-openvpn-udp53.sh"
+print_install "Hysteria2 UDP 53"
+# A 53/udp e do Hysteria2, nao do OpenVPN. Este passo desliga o listener
+# antigo openvpn-server@vpn (se ainda existir), baixa o binario oficial e
+# sobe o servico hysteria com o config /etc/hysteria/config.yaml.
+# A autenticacao e userpass inline no config; contas sao criadas pela API
+# (POST /hy2 -> /usr/bin/sakaru14), que edita o config e reinicia o servico.
+if [ -f "${SCRIPT_DIR}/media/hysteria" ]; then
+    run_file "media/hysteria"
+elif [ -f "${SCRIPT_DIR}/install-hysteria.sh" ]; then
+    bash "${SCRIPT_DIR}/install-hysteria.sh"
+else
+    print_error "Hysteria2: instalador nao encontrado (media/hysteria)"
 fi
-print_success "OpenVPN UDP 53"
+print_success "Hysteria2 (UDP ${P_HYST})"
 }
 
 function ins_backup(){
@@ -1775,7 +1782,9 @@ print_success "Backup Server"
 # (media/openvpn corre antes deste passo). Sem esse NAT o cliente conecta,
 # recebe PUSH_REPLY e a rota, mas nenhum byte sai: o sintoma e "conecta mas
 # nao passa dados". Reaplica o NAT dos pools do tunel depois do reload.
-for net in 10.6.0.0 10.7.0.0 10.66.66.0; do
+# So 10.6.0.0/24 e 10.7.0.0/24: o terceiro pool (10.66.66.0/24) era do
+# openvpn-server@vpn (53/udp), que nao existe mais; a 53 e do Hysteria2.
+for net in 10.6.0.0 10.7.0.0; do
     iptables -t nat -C POSTROUTING -s "${net}/24" -o eth0 -j MASQUERADE 2>/dev/null \
         || iptables -t nat -A POSTROUTING -s "${net}/24" -o eth0 -j MASQUERADE
     iptables -C FORWARD -s "${net}/24" -j ACCEPT 2>/dev/null \
@@ -2120,7 +2129,7 @@ clear
 print_install "Reiniciando todos os servicos"
 systemctl restart nginx >/dev/null 2>&1 || true
 systemctl restart openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
-systemctl restart openvpn-server@vpn >/dev/null 2>&1 || true
+systemctl restart hysteria >/dev/null 2>&1 || true
 systemctl restart ssh >/dev/null 2>&1 || true
 systemctl restart dropbear >/dev/null 2>&1 || true
 systemctl restart vnstat >/dev/null 2>&1 || true
@@ -2133,7 +2142,8 @@ systemctl restart cron >/dev/null 2>&1 || true
     systemctl enable --now rc-local >/dev/null 2>&1 || true
     systemctl enable --now dropbear >/dev/null 2>&1 || true
     systemctl enable --now openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
-    systemctl enable --now openvpn-server@vpn >/dev/null 2>&1 || true
+    systemctl disable --now openvpn-server@vpn >/dev/null 2>&1 || true
+    systemctl enable --now hysteria >/dev/null 2>&1 || true
     systemctl enable --now openvpn >/dev/null 2>&1 || true
     systemctl enable --now cron >/dev/null 2>&1 || true
     systemctl enable --now netfilter-persistent >/dev/null 2>&1 || true
@@ -2315,7 +2325,8 @@ print_install "Ativando servicos"
     systemctl enable --now netfilter-persistent >/dev/null 2>&1 || true
     modprobe tun >/dev/null 2>&1 || true
     systemctl enable --now openvpn-server@server-tcp openvpn-server@server-udp >/dev/null 2>&1 || true
-    systemctl enable --now openvpn-server@vpn >/dev/null 2>&1 || true
+    systemctl disable --now openvpn-server@vpn >/dev/null 2>&1 || true
+    systemctl enable --now hysteria >/dev/null 2>&1 || true
     systemctl restart nginx >/dev/null 2>&1 || true
     systemctl restart xray >/dev/null 2>&1 || true
     systemctl restart cron >/dev/null 2>&1 || true
@@ -2364,7 +2375,7 @@ NOMES_ETAPAS=(
     "Squid (desativar)"
     "Vnstat"
     "OpenVPN"
-    "OpenVPN UDP 53"
+    "Hysteria2 UDP 53"
     "Backup automatico"
     "Swap"
     "Epro (limite de IP)"
@@ -2398,7 +2409,7 @@ FUNCS_ETAPAS=(
     ins_squid
     ins_vnstat
     ins_openvpn
-    ins_openvpn_udp53
+    ins_hysteria
     ins_backup
     ins_swab
     ins_epro
@@ -2555,7 +2566,7 @@ secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
 echo -e "${green} Script instalado com sucesso"
 echo "Resumo dos servicos:"
-for svc in ssh dropbear muxws stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp openvpn-server@vpn; do
+for svc in ssh dropbear muxws stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp hysteria; do
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done
