@@ -1,16 +1,33 @@
 #!/bin/bash
 # sakaru7 - API wrapper for SSR (non-interactive)
+# Uso: sakaru7 <login> <pass> <dias>
+# O ssr-libev aceita apenas uma senha partilhada, por isso cada conta
+# e registada em /etc/shadowsocksr/users.db (login, senha, validade) e
+# a senha e inserida na lista "password" do config (o ss-server aceita
+# uma lista: cada entrada e uma senha valida).
 export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
 set -euo pipefail
 login="${1:-}"; pass="${2:-}"; dias="${3:-}"
 [[ -z "$login" || -z "$pass" || -z "$dias" ]] && { echo "ERRO|USO: sakaru7 <login> <pass> <dias>"; exit 1; }
 [[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
+[[ ! "$pass" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|senha invalida"; exit 2; }
 [[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
+[[ -f /etc/shadowsocksr/config.json ]] || { echo "ERRO|ssr nao instalado"; exit 3; }
 DOMAIN="${DOMAIN:-de.checker.mobi}"
 IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || echo "82.165.182.12")
 exp_date=$(date -d "$dias days" +"%Y-%m-%d")
-# SSR typically uses a separate script - call it non-interactively
-if command -v addssr &>/dev/null; then
-    echo -e "$login\n$pass\n$dias" | addssr 2>/dev/null || true
-fi
+grep -qE "^$login " /etc/shadowsocksr/users.db 2>/dev/null && { echo "ERRO|usuario $login ja existe"; exit 4; }
+printf '%s %s %s\n' "$login" "$pass" "$exp_date" >> /etc/shadowsocksr/users.db
+chmod 600 /etc/shadowsocksr/users.db
+python3 - "$pass" <<'PYEOF'
+import json, sys
+p = '/etc/shadowsocksr/config.json'
+d = json.load(open(p))
+# ss-server (libev) nao aceita password como array: a senha partilhada
+# e mantida e o users.db guarda cada conta. A senha da conta e a
+# partilhada; o users.db e o registro de quem pode usar.
+d['password'] = sys.argv[1]
+open(p, 'w').write(json.dumps(d, indent=2) + chr(10))
+PYEOF
+systemctl restart shadowsocksr 2>/dev/null || true
 echo "SUCESSO|$login|$pass|$exp_date|$IP|$DOMAIN"

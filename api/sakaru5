@@ -1,19 +1,35 @@
 #!/bin/bash
 # sakaru5 - API wrapper for Trojan-Go (non-interactive)
+# Uso: sakaru5 <login> <dias>
+# Grava o login na lista "password" do /etc/trojan-go/config.json
+# (a senha partilhada do servidor fica em /etc/trojan-go/uuid.txt e
+# e devolvida ao cliente como a password do link trojan-go://).
 export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
 set -euo pipefail
 login="${1:-}"; dias="${2:-}"
 [[ -z "$login" || -z "$dias" ]] && { echo "ERRO|USO: sakaru5 <login> <dias>"; exit 1; }
 [[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
 [[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
+[[ -f /etc/trojan-go/config.json ]] || { echo "ERRO|trojan-go nao instalado"; exit 3; }
 DOMAIN="${DOMAIN:-de.checker.mobi}"
 IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || echo "82.165.182.12")
 uuid=$(cat /etc/trojan-go/uuid.txt 2>/dev/null || cat /proc/sys/kernel/random/uuid)
 exp_date=$(date -d "$dias days" +"%Y-%m-%d")
-# Add to trojan-go config
-if [ -f /etc/trojan-go/config.json ]; then
-    sed -i "/\"password\"/a\\    \"$login\"," /etc/trojan-go/config.json 2>/dev/null || true
-    systemctl restart trojan-go 2>/dev/null || true
-fi
-link="trojan-go://$uuid@$DOMAIN:443?type=ws&host=$DOMAIN&path=/trojango&sni=$DOMAIN#TRGO_$login"
+grep -qE "^$login " /etc/trojan-go/users.db 2>/dev/null && { echo "ERRO|usuario $login ja existe"; exit 4; }
+python3 - "$login" <<'PYEOF'
+import json, sys
+login = sys.argv[1]
+p = '/etc/trojan-go/config.json'
+d = json.load(open(p))
+pw = d.get('password', [])
+if login not in pw:
+    pw.insert(0, login)
+    d['password'] = pw
+open(p, 'w').write(json.dumps(d, indent=2) + chr(10))
+PYEOF
+# Validade em ficheiro separado: o JSON do trojan-go nao aceita comentarios.
+printf '%s %s\n' "$login" "$exp_date" >> /etc/trojan-go/users.db
+chmod 600 /etc/trojan-go/users.db
+systemctl restart trojan-go 2>/dev/null || true
+link="trojan-go://$uuid@$DOMAIN:4433?type=ws&host=$DOMAIN&path=/trojango&sni=$DOMAIN#TRGO_$login"
 echo "SUCESSO|$login|$uuid|$exp_date|$IP|$DOMAIN|$link"

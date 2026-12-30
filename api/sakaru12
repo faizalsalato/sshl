@@ -1,16 +1,28 @@
 #!/bin/bash
 # sakaru12 - API wrapper for gRPC (non-interactive)
+# Uso: sakaru12 <login> <dias>
+# Insere o cliente no inbound vless/gRPC dedicado (porta 10009, marcador
+# #xray-grpc) do /etc/xray/config.json. O mesmo formato que o sakaru3
+# usa para o vless: o marcador vai ANTES da linha do cliente, para o
+# DELETE (delRange '###') apagar o marcador ate ao fechamento do objeto.
 export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
 set -euo pipefail
 login="${1:-}"; dias="${2:-}"
 [[ -z "$login" || -z "$dias" ]] && { echo "ERRO|USO: sakaru12 <login> <dias>"; exit 1; }
 [[ ! "$login" =~ ^[a-zA-Z0-9_.-]{3,32}$ ]] && { echo "ERRO|login invalido"; exit 2; }
 [[ ! "$dias" =~ ^[0-9]+$ || $dias -lt 1 || $dias -gt 365 ]] && { echo "ERRO|dias invalido"; exit 2; }
+[[ -f /etc/xray/config.json ]] || { echo "ERRO|xray nao instalado"; exit 3; }
 DOMAIN="${DOMAIN:-de.checker.mobi}"
 IP=$(curl -sS --max-time 5 ipv4.icanhazip.com 2>/dev/null || echo "82.165.182.12")
 uuid=$(cat /proc/sys/kernel/random/uuid)
 exp_date=$(date -d "$dias days" +"%Y-%m-%d")
-# gRPC via xray
-sed -i "/#xray-grpc$/a\\### $login $exp_date\n},{\"id\": \"$uuid\",\"email\": \"$login\"" /etc/xray/config.json 2>/dev/null
+grep -qE '^### $login ' /etc/xray/config.json 2>/dev/null && { echo "ERRO|usuario $login ja existe"; exit 4; }
+cp /etc/xray/config.json /etc/xray/config.json.bak-sakaru12
+sed -i "/^#xray-grpc$/a\\\\### $login $exp_date\\n},{\\\"id\\\": \\\"$uuid\\\",\\\"email\\\": \\\"$login\\\"" /etc/xray/config.json
+if ! xray -test -config /etc/xray/config.json >/dev/null 2>&1; then
+  cp /etc/xray/config.json.bak-sakaru12 /etc/xray/config.json
+  echo "ERRO|config invalido apos insercao, revertido"
+  exit 5
+fi
 systemctl restart xray 2>/dev/null || true
 echo "SUCESSO|$login|$uuid|$exp_date|$IP|$DOMAIN"
