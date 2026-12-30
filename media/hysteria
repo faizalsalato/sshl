@@ -28,6 +28,12 @@
 # (com aviso). Se ja existir /etc/hysteria/config.yaml, ele e mantido e o
 # fallback e regenerado a partir dele.
 #
+# Tuning: o mesmo perfil do cliente/servidor local do Windows (janelas QUIC
+# grandes, keepAlivePeriod 10s, maxIdleTimeout 30s, 4096 streams,
+# ignoreClientBandwidth false, ACL reject localhost/private e outbound
+# direct). A banda 1000/1000 e o teto do servidor; a banda real da linha
+# e declarada pelo cliente.
+#
 # Uso:  bash media/hysteria   (executado por setup.sh -> ins_hysteria)
 #       P_HYST=53 bash media/hysteria
 #===============================================================================
@@ -109,14 +115,31 @@ auth:
 bandwidth:
   up: 1000 mbps
   down: 1000 mbps
+quic:
+  congestion: bbr
+  initStreamReceiveWindow: 67108864
+  maxStreamReceiveWindow: 67108864
+  initConnReceiveWindow: 134217728
+  maxConnReceiveWindow: 134217728
+  maxIdleTimeout: 30s
+  keepAlivePeriod: 10s
+  maxIncomingStreams: 4096
+ignoreClientBandwidth: false
 masquerade:
   type: proxy
   proxy:
     url: https://example.com
     rewriteHost: true
 fastOpen: true
-quic:
-  congestion: bbr
+acl:
+  inline:
+    - reject(localhost)
+    - reject(private)
+outbounds:
+  - name: default
+    type: direct
+log:
+  level: info
 YAML
     chmod 600 /etc/hysteria/config.yaml
     log "config criado em /etc/hysteria/config.yaml (listen :${PORT}); credencial de teste em /root/.hysteria-test-cred"
