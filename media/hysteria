@@ -5,8 +5,9 @@
 # A 53/udp NAO e mais do OpenVPN (openvpn-server@vpn). Este script:
 #   1. Desliga e desativa o openvpn-server@vpn (se existir), para a porta
 #      ficar livre.
-#   2. Baixa o binario oficial Hysteria2 (github.com/apernet/hysteria)
-#      para /usr/local/bin/hysteria.
+#   2. Baixa o binario oficial Hysteria2 (HyNetworks/hysteria, app/v2.14.1)
+#      para /usr/local/bin/hysteria. Validado com "hysteria version" antes
+#      de instalar: binario truncado crasha com SIGTRAP.
 #   3. Cria /etc/hysteria/config.yaml com userpass inline (o 2.14.1 recusa
 #      userpassFile/authFile: "invalid config: auth.userpass: empty
 #      auth.userpass"). As contas entram no config.yaml como mapa
@@ -35,26 +36,36 @@ info "Desligando o OpenVPN UDP 53 (openvpn-server@vpn)..."
 systemctl disable --now openvpn-server@vpn >/dev/null 2>&1 || true
 rm -f /etc/openvpn/server/vpn.conf /etc/openvpn/udp53.ovpn >/dev/null 2>&1 || true
 
-# 2. Binario oficial
-if [ -x /usr/local/bin/hysteria ]; then
-    log "hysteria ja instalado: $(/usr/local/bin/hysteria version 2>/dev/null | head -1)"
+# 2. Binario oficial. O repositorio mudou de apernet/hysteria para
+# HyNetworks/hysteria e o asset passou a viver em /app/<tag>/; a URL antiga
+# devolve 404. E o binario atual pode estar TRUNCADO (download cortado):
+# existe, tem ~25 MB, mas crasha com SIGTRAP ate em "hysteria version".
+# Por isso sempre validamos antes de aceitar qualquer binario.
+hy_ok() { /usr/local/bin/hysteria version >/dev/null 2>&1; }
+if hy_ok; then
+    log "hysteria ja instalado e valido: $(/usr/local/bin/hysteria version 2>/dev/null | head -1)"
 else
-    info "Baixando Hysteria2 oficial..."
-    TAG=$(curl -fsSL --max-time 15 https://api.github.com/repos/apernet/hysteria/releases/latest 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')
-    [ -z "$TAG" ] && TAG="app/v2.14.1"
-    URL="https://github.com/apernet/hysteria/releases/download/${TAG}/hysteria-linux-amd64"
+    [ -x /usr/local/bin/hysteria ] && warn "hysteria atual invalido (version crasha); baixando de novo"
+    info "Baixando Hysteria2 oficial (HyNetworks, app/v2.14.1)..."
+    URL="https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-amd64"
     tmp="/tmp/hysteria-linux-amd64.$$"
-    if curl -fsSL --retry 2 -o "$tmp" "$URL" 2>/dev/null || wget -q -O "$tmp" "$URL" 2>/dev/null; then
+    if curl -fsSL --retry 3 --retry-delay 2 -o "$tmp" "$URL" 2>/dev/null || wget -q -O "$tmp" "$URL" 2>/dev/null; then
         if head -c 4 "$tmp" | grep -q $'\x7fELF'; then
-            install -m 755 "$tmp" /usr/local/bin/hysteria
-            log "hysteria instalado: $(/usr/local/bin/hysteria version 2>/dev/null | head -1)"
+            chmod +x "$tmp"
+            if timeout 15 "$tmp" version >/dev/null 2>&1; then
+                install -m 755 "$tmp" /usr/local/bin/hysteria
+                log "hysteria instalado e validado: $(/usr/local/bin/hysteria version 2>/dev/null | head -1)"
+            else
+                warn "download do hysteria nao passa em 'version' (truncado?)"
+            fi
         else
-            warn "download do hysteria nao e um binario ELF (tag $TAG?)"
+            warn "download do hysteria nao e um binario ELF"
         fi
     else
-        warn "falha ao baixar $URL (tag $TAG)"
+        warn "falha ao baixar $URL"
     fi
     rm -f "$tmp"
+    hy_ok || warn "hysteria continua invalido; ver journalctl -u hysteria"
 fi
 
 # 3. Config (mantido se ja existir: as contas vivem aqui)
