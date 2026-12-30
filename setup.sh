@@ -313,8 +313,11 @@ init_ports() {
     P_OVPN_TCP=${P_OVPN_TCP:-1194}
     P_OVPN_UDP=${P_OVPN_UDP:-2200}
     # A 53/udp e do Hysteria2 (media/hysteria), nao do OpenVPN. O nome antigo
-    # P_OVPN_DNS segue aceito como alias, para nao quebrar /etc/ports.
+    # P_OVPN_DNS segue aceito como alias, para nao quebrar /etc/ports. A
+    # 8443/udp e o fallback do Hysteria2 (hysteria-8443) para clientes que
+    # nao passam na 53.
     P_HYST=${P_HYST:-${P_OVPN_DNS:-53}}
+    P_HYST2=${P_HYST2:-8443}
     P_DROPBEAR=${P_DROPBEAR:-109}
     P_STUNNEL=${P_STUNNEL:-444}
     P_SLOWDNS=${P_SLOWDNS:-5300}
@@ -330,7 +333,7 @@ init_ports() {
     P_SSR=${P_SSR:-8388}
     P_WG=${P_WG:-51820}
     export P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
-           P_OVPN_TCP P_OVPN_UDP P_HYST P_DROPBEAR P_STUNNEL P_SLOWDNS \
+           P_OVPN_TCP P_OVPN_UDP P_HYST P_HYST2 P_DROPBEAR P_STUNNEL P_SLOWDNS \
            P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API \
            P_TRGO P_SSR P_WG
     # As etapas antigas leem estas variaveis; mantem em sincronia.
@@ -345,7 +348,7 @@ save_ports() {
         echo "# Editar aqui e rodar o setup de novo reaplica as portas."
         local v
         for v in P_SSH P_HTTP P_HTTPS P_WS P_WS2 P_WS3 P_WSS P_WSS2 P_WSS3 \
-                 P_OVPN_TCP P_OVPN_UDP P_HYST P_DROPBEAR P_STUNNEL \
+                 P_OVPN_TCP P_OVPN_UDP P_HYST P_HYST2 P_DROPBEAR P_STUNNEL \
                  P_SLOWDNS P_UDPCUSTOM P_UDPCUSTOM_PUB P_NOOBZ P_NOOBZ_SSL P_API \
                  P_TRGO P_SSR P_WG; do
             eval "echo \"$v=\${$v}\""
@@ -501,6 +504,7 @@ clear
     check_port "OpenVPN TCP"   P_OVPN_TCP    tcp "OpenVPN TCP"                      "openvpn"
     check_port "OpenVPN UDP"   P_OVPN_UDP    udp "OpenVPN UDP"                      "openvpn"
     check_port "Hysteria2"     P_HYST        udp "Hysteria2 disfarcado de DNS"      "hysteria"
+    check_port "Hysteria2 FB"  P_HYST2       udp "Hysteria2 fallback (8443)"        "hysteria-8443"
     check_port "SlowDNS"       P_SLOWDNS     udp "dnstt (SlowDNS)"                  "dnstt-server"
     check_port "UDP Custom"    P_UDPCUSTOM   udp "udp-custom (escuta local)"        "udp-custom"
     check_port "NoobzVPN TLS"  P_NOOBZ_SSL   tcp "noobzvpns TLS"                    "noobzvpns"
@@ -1747,9 +1751,12 @@ clear
 print_install "Hysteria2 UDP 53"
 # A 53/udp e do Hysteria2, nao do OpenVPN. Este passo desliga o listener
 # antigo openvpn-server@vpn (se ainda existir), baixa o binario oficial e
-# sobe o servico hysteria com o config /etc/hysteria/config.yaml.
-# A autenticacao e userpass inline no config; contas sao criadas pela API
-# (POST /hy2 -> /usr/bin/sakaru14), que edita o config e reinicia o servico.
+# sobe os servicos hysteria (UDP 53) e hysteria-8443 (fallback UDP 8443).
+# TLS usa o cert Let's Encrypt do proprio dominio (NUNCA o /etc/xray/xray.crt
+# se for de outro dominio: SAN errada derruba o handshake). A autenticacao
+# e userpass inline nos dois configs; contas sao criadas pela API
+# (POST /hy2 -> /usr/bin/sakaru14), que edita os dois configs e reinicia os
+# dois servicos.
 if [ -f "${SCRIPT_DIR}/media/hysteria" ]; then
     run_file "media/hysteria"
 elif [ -f "${SCRIPT_DIR}/install-hysteria.sh" ]; then
@@ -1757,7 +1764,7 @@ elif [ -f "${SCRIPT_DIR}/install-hysteria.sh" ]; then
 else
     print_error "Hysteria2: instalador nao encontrado (media/hysteria)"
 fi
-print_success "Hysteria2 (UDP ${P_HYST})"
+print_success "Hysteria2 (UDP ${P_HYST} + fallback UDP ${P_HYST2:-8443})"
 }
 
 function ins_trojan_go(){
@@ -2636,7 +2643,7 @@ secs_to_human "$(($(date +%s) - ${start}))"
 hostnamectl set-hostname "$(cat /etc/xray/domain 2>/dev/null || echo BLAYLOOK)" || true
 echo -e "${green} Script instalado com sucesso"
 echo "Resumo dos servicos:"
-for svc in ssh dropbear muxws stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp hysteria; do
+for svc in ssh dropbear muxws stunnel4 nginx xray ws cron netfilter-persistent rc-local udp-mini-1 udp-mini-2 udp-mini-3 udp-custom noobzvpns openvpn-server@server-tcp openvpn-server@server-udp hysteria hysteria-8443; do
     printf "  %-32s : " "$svc"
     systemctl is-active "$svc" 2>/dev/null || true
 done

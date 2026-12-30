@@ -212,9 +212,12 @@ const PROTOCOLS = {
   // porque o arquivo tem blocos <ca> e <tls-crypt> multilinha que quebrariam
   // o split('|').
   openvpn:{ script: '/usr/bin/sakaru13',args: 'lpdm',map: p => ({ status:p[0], usuario:p[1], senha:p[2], expiracao:p[3], ip:p[4], dominio:p[5], config_b64:p[6], modo:p[7], url_tcp:p[8], url_udp:p[9], url_ws:p[10] }) },
-  // Hysteria2 na 53/udp. O sakaru14 gera a senha (UUID), grava o mapa
-  // userpass inline do /etc/hysteria/config.yaml e devolve o link
-  // hysteria2://... com insecure=1 (certificado reutilizado do Xray).
+  // Hysteria2 na 53/udp (principal) e na 8443/udp (fallback, para clientes
+  // que nao passam na 53). O sakaru14 gera a senha (UUID), grava o mapa
+  // userpass inline nos DOIS configs (/etc/hysteria/config.yaml e
+  // config-8443.yaml), reinicia os dois servicos e devolve o link
+  // hysteria2://... com insecure=1. O cert TLS e o do proprio dominio
+  // (Let's Encrypt, /etc/letsencrypt/live/<dominio>/), nao o do Xray.
   // A validade fica em /etc/hysteria/users.db, nao no config do Hysteria.
   hy2:    { script: '/usr/bin/sakaru14',args: 'ld',  map: p => ({ status:p[0], usuario:p[1], password:p[2], expiracao:p[3], ip:p[4], dominio:p[5], link:p[6] }) },
 };
@@ -296,12 +299,16 @@ Object.entries(PROTOCOLS).forEach(([name, cfg]) => {
       sstp:  [['sed','-i','/^'+login+' /d','/etc/ppp/chap-secrets']],
       grpc:  [delRange('###'),['systemctl','restart','xray']],
       openvpn:[['/usr/local/sbin/ovpn-user','del',login]],
-      // Hysteria: remove a linha do mapa userpass no config.yaml e do DB de
-      // validade, depois reinicia. O sakaru14 grava "    login: \"senha\"" no
-      // config; a regex abaixo e a mesma do insert.
+      // Hysteria: remove a linha do mapa userpass nos DOIS configs (53 e
+      // 8443) e do DB de validade, depois reinicia os dois servicos. O
+      // sakaru14 grava "    login: \"senha\"" no config; a regex abaixo e a
+      // mesma do insert. O sed em config-8443.yaml falha sem efeito se o
+      // arquivo nao existir (fallback desligado).
       hy2:    [['sed','-i','/^    '+login+': /d','/etc/hysteria/config.yaml'],
+               ['sed','-i','/^    '+login+': /d','/etc/hysteria/config-8443.yaml'],
                ['sed','-i','/^'+login+' /d','/etc/hysteria/users.db'],
-               ['systemctl','restart','hysteria']],
+               ['systemctl','restart','hysteria'],
+               ['systemctl','restart','hysteria-8443']],
     };
     const queue = cmds[name] || [['echo','ok']];
     function execQueue(i) {

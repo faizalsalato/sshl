@@ -1,6 +1,6 @@
 #!/bin/bash
 #===============================================================================
-# Hysteria2 na 53/udp — substitui o OpenVPN UDP 53
+# Hysteria2 na 53/udp + fallback na 8443/udp — substitui o OpenVPN UDP 53
 #
 # A 53/udp NAO e mais do OpenVPN (openvpn-server@vpn). Este script:
 #   1. Desliga e desativa o openvpn-server@vpn (se existir), para a porta
@@ -8,17 +8,25 @@
 #   2. Baixa o binario oficial Hysteria2 (HyNetworks/hysteria, app/v2.14.1)
 #      para /usr/local/bin/hysteria. Validado com "hysteria version" antes
 #      de instalar: binario truncado crasha com SIGTRAP.
-#   3. Cria /etc/hysteria/config.yaml com userpass inline (o 2.14.1 recusa
-#      userpassFile/authFile: "invalid config: auth.userpass: empty
-#      auth.userpass"). As contas entram no config.yaml como mapa
-#      "login: senha", via /usr/bin/sakaru14 (API POST /hy2), que faz
-#      backup, edita e reinicia o servico.
-#   4. Cria o unit systemd hysteria.service e o sobe na porta P_HYST (53).
+#   3. Cria /etc/hysteria/config.yaml (UDP 53, principal) e
+#      /etc/hysteria/config-8443.yaml (UDP 8443, fallback para clientes que
+#      nao passam na 53, ex.: operadoras mobile). Os dois configs sao
+#      gerados a partir do mesmo mapa userpass: o fallback e uma copia do
+#      principal com so o "listen" trocado.
+#   4. Cria os units systemd hysteria.service e hysteria-8443.service.
 #
-# TLS: reutiliza /etc/xray/xray.crt e /etc/xray/xray.key, o mesmo par que o
-# Xray usa. A SAN do certificado e o dominio de /etc/xray/domain; o cliente
-# pode precisar de insecure se o SNI nao bater. Se ja existir
-# /etc/hysteria/config.yaml, ele e mantido (so o unit e recriado).
+# Contas: userpass INLINE no config.yaml (o 2.14.1 recusa userpassFile /
+# authFile: "invalid config: auth.userpass: empty auth.userpass"). As contas
+# entram nos DOIS configs via /usr/bin/sakaru14 (API POST /hy2), que faz
+# backup, edita e reinicia os dois servicos.
+#
+# TLS: usa o certificado Let's Encrypt do proprio dominio
+# (/etc/letsencrypt/live/<dominio>/fullchain.pem + privkey.pem) quando
+# existir, porque a SAN tem de bater com o SNI do cliente — reutilizar
+# /etc/xray/xray.crt falha se esse cert for de outro dominio. Se nao
+# existir cert do dominio, cai para /etc/xray/xray.crt e /etc/xray/xray.key
+# (com aviso). Se ja existir /etc/hysteria/config.yaml, ele e mantido e o
+# fallback e regenerado a partir dele.
 #
 # Uso:  bash media/hysteria   (executado por setup.sh -> ins_hysteria)
 #       P_HYST=53 bash media/hysteria
@@ -26,6 +34,7 @@
 set +e
 export DEBIAN_FRONTEND=noninteractive
 PORT="${P_HYST:-53}"
+PORT2="${P_HYST2:-8443}"
 
 log()  { echo -e "\e[32m[OK]\e[0m $*"; }
 info() { echo -e "\e[36m[..]\e[0m $*"; }
@@ -68,7 +77,19 @@ else
     hy_ok || warn "hysteria continua invalido; ver journalctl -u hysteria"
 fi
 
-# 3. Config (mantido se ja existir: as contas vivem aqui)
+# 3. Certificado: prefere o do dominio (SAN certa); fallback /etc/xray.
+DOMAIN="$(cat /etc/xray/domain 2>/dev/null || hostname -f)"
+CERT="/etc/xray/xray.crt"
+KEY="/etc/xray/xray.key"
+if [ -n "$DOMAIN" ] && [ -s "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ] && [ -s "/etc/letsencrypt/live/$DOMAIN/privkey.pem" ]; then
+    CERT="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+    KEY="/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+    log "TLS do Hysteria: certificado do dominio $DOMAIN"
+else
+    warn "sem cert Let's Encrypt do dominio; a usar /etc/xray/xray.crt (SAN pode nao bater com o SNI)"
+fi
+
+# 4. Config principal (mantido se ja existir: as contas vivem aqui)
 mkdir -p /etc/hysteria
 if [ ! -s /etc/hysteria/config.yaml ]; then
     # Sem senha fixa no repositorio: o usuario de teste ganha uma senha
@@ -79,8 +100,8 @@ if [ ! -s /etc/hysteria/config.yaml ]; then
     cat > /etc/hysteria/config.yaml <<YAML
 listen: :${PORT}
 tls:
-  cert: /etc/xray/xray.crt
-  key: /etc/xray/xray.key
+  cert: ${CERT}
+  key: ${KEY}
 auth:
   type: userpass
   userpass:
@@ -103,14 +124,23 @@ else
     log "/etc/hysteria/config.yaml existente mantido"
 fi
 
-# 4. Firewall (INPUT) e NAT: a 53 nao pode cair no DNAT do udp-custom
-iptables -C INPUT -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
-    || iptables -I INPUT -p udp --dport "$PORT" -j ACCEPT
-iptables -t nat -C PREROUTING -p udp --dport "$PORT" -j ACCEPT 2>/dev/null \
-    || iptables -t nat -I PREROUTING 1 -p udp --dport "$PORT" -j ACCEPT
+# 5. Fallback: mesma config, so a porta muda. Regenerado sempre a partir
+# do principal, para nunca ficar desincronizado de contas/cert.
+sed -e "s/^listen: .*/listen: :${PORT2}/" /etc/hysteria/config.yaml > /etc/hysteria/config-8443.yaml
+chmod 600 /etc/hysteria/config-8443.yaml
+log "fallback gerado em /etc/hysteria/config-8443.yaml (listen :${PORT2})"
+
+# 6. Firewall (INPUT) e NAT: nem a 53 nem a 8443 podem cair no DNAT do
+# udp-custom (1:65535 -> :36712).
+for p in "$PORT" "$PORT2"; do
+    iptables -C INPUT -p udp --dport "$p" -j ACCEPT 2>/dev/null \
+        || iptables -I INPUT -p udp --dport "$p" -j ACCEPT
+    iptables -t nat -C PREROUTING -p udp --dport "$p" -j ACCEPT 2>/dev/null \
+        || iptables -t nat -I PREROUTING 1 -p udp --dport "$p" -j ACCEPT
+done
 netfilter-persistent save >/dev/null 2>&1 || true
 
-# 5. Unit systemd
+# 7. Units systemd
 cat > /etc/systemd/system/hysteria.service <<'UNIT'
 [Unit]
 Description=Hysteria2 server (UDP 53)
@@ -126,11 +156,32 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
+cat > /etc/systemd/system/hysteria-8443.service <<'UNIT'
+[Unit]
+Description=Hysteria2 server (UDP 8443 - fallback)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hysteria server -c /etc/hysteria/config-8443.yaml --disable-update-check
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
 systemctl daemon-reload >/dev/null 2>&1
 systemctl enable --now hysteria >/dev/null 2>&1 || systemctl restart hysteria >/dev/null 2>&1 || true
+systemctl enable --now hysteria-8443 >/dev/null 2>&1 || systemctl restart hysteria-8443 >/dev/null 2>&1 || true
 sleep 2
 if systemctl is-active --quiet hysteria; then
     log "hysteria ativo na UDP $PORT"
 else
     warn "hysteria nao subiu; ver journalctl -u hysteria"
+fi
+if systemctl is-active --quiet hysteria-8443; then
+    log "hysteria-8443 ativo na UDP $PORT2"
+else
+    warn "hysteria-8443 nao subiu; ver journalctl -u hysteria-8443"
 fi

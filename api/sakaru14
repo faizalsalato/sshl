@@ -1,12 +1,14 @@
 #!/bin/bash
-# sakaru14 v1.0 - Hysteria2 (UDP 53) + salvar config
+# sakaru14 v1.1 - Hysteria2 (UDP 53 + fallback UDP 8443) + salvar config
 # Uso: sakaru14 <login> <dias>
 # O Hysteria2 2.14.1 so aceita userpass INLINE no config.yaml (userpassFile
 # e authFile dao "invalid config: auth.userpass: empty auth userpass").
-# Por isso este script edita o mapa "userpass:" do config, faz backup,
-# reinicia o servico e so confirma se o servico ficar ativo; se cair,
-# restaura o backup. A validade nao existe no Hysteria: fica em
-# /etc/hysteria/users.db ("login expiracao"), usado pelo GET /hy2.
+# Por isso este script edita o mapa "userpass:" dos DOIS configs
+# (/etc/hysteria/config.yaml e /etc/hysteria/config-8443.yaml, o fallback),
+# faz backup, reinicia os dois servicos e so confirma se os dois ficarem
+# ativos; se algum cair, restaura os backups. A validade nao existe no
+# Hysteria: fica em /etc/hysteria/users.db ("login expiracao"), usado pelo
+# GET /hy2.
 export PATH="/usr/sbin:/usr/bin:/bin:$PATH"
 set -euo pipefail
 login="${1:-}"; dias="${2:-}"
@@ -19,10 +21,16 @@ DOMAIN=$(cat /etc/xray/domain 2>/dev/null || hostname -f)
 EXP=$(date -d "$dias days" +"%Y-%m-%d")
 CREATED=$(date -d "0 days" +"%Y-%m-%d")
 CFG=/etc/hysteria/config.yaml
+CFG2=/etc/hysteria/config-8443.yaml
 DB=/etc/hysteria/users.db
 
 [ -f "$CFG" ] || { echo "ERRO|config do hysteria nao existe ($CFG)"; exit 4; }
 grep -qE '^  userpass:' "$CFG" || { echo "ERRO|bloco userpass nao encontrado no config"; exit 4; }
+# O fallback (8443) e opcional: se nao existir, a conta so entra na 53.
+HAVE_CFG2=0
+if [ -f "$CFG2" ] && grep -qE '^  userpass:' "$CFG2"; then
+    HAVE_CFG2=1
+fi
 
 # Duplicidade: so conta a linha do mapa, no formato exato que este script grava.
 if grep -qF "    $login:" "$CFG" 2>/dev/null; then
@@ -34,11 +42,30 @@ PORT=${PORT:-53}
 PASS=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 
 cp -f "$CFG" "$CFG.bak" 2>/dev/null || true
+if [ "$HAVE_CFG2" = 1 ]; then
+    cp -f "$CFG2" "$CFG2.bak" 2>/dev/null || true
+fi
 sed -i "/^  userpass:/a\    $login: \"$PASS\"" "$CFG"
+if [ "$HAVE_CFG2" = 1 ]; then
+    sed -i "/^  userpass:/a\    $login: \"$PASS\"" "$CFG2"
+fi
 
-if ! systemctl restart hysteria >/dev/null 2>&1 || ! systemctl is-active --quiet hysteria; then
+ok=1
+systemctl restart hysteria >/dev/null 2>&1 || ok=0
+systemctl is-active --quiet hysteria || ok=0
+if [ "$HAVE_CFG2" = 1 ]; then
+    systemctl restart hysteria-8443 >/dev/null 2>&1 || ok=0
+    systemctl is-active --quiet hysteria-8443 || ok=0
+fi
+if [ "$ok" != 1 ]; then
     cp -f "$CFG.bak" "$CFG" 2>/dev/null || true
+    if [ "$HAVE_CFG2" = 1 ]; then
+        cp -f "$CFG2.bak" "$CFG2" 2>/dev/null || true
+    fi
     systemctl restart hysteria >/dev/null 2>&1 || true
+    if [ "$HAVE_CFG2" = 1 ]; then
+        systemctl restart hysteria-8443 >/dev/null 2>&1 || true
+    fi
     echo "ERRO|hysteria nao subiu apos insercao, config revertido"; exit 4
 fi
 
@@ -47,6 +74,12 @@ echo "$login $EXP" >> "$DB"
 chmod 600 "$DB" 2>/dev/null || true
 
 link="hysteria2://$login:$PASS@$DOMAIN:$PORT?sni=$DOMAIN&insecure=1#HY2_$login"
+link2=""
+if [ "$HAVE_CFG2" = 1 ]; then
+    PORT2=$(sed -nE 's/^listen:[[:space:]]*:([0-9]+).*/\1/p' "$CFG2" | head -1)
+    PORT2=${PORT2:-8443}
+    link2="hysteria2://$login:$PASS@$DOMAIN:$PORT2?sni=$DOMAIN&insecure=1#HY2_${login}_${PORT2}"
+fi
 
 mkdir -p /home/vps/public_html; chmod 755 /home/vps/ 2>/dev/null; chmod 755 /home/vps/public_html/ 2>/dev/null
 cat > /home/vps/public_html/hy2-$login.txt << END
@@ -62,10 +95,14 @@ Criado      : ${CREATED}
 Expira      : ${EXP}
 ====================================================================
 Link        : ${link}
+END
+if [ -n "$link2" ]; then
+cat >> /home/vps/public_html/hy2-$login.txt << END
 ====================================================================
-Config URL  : https://${IP}:8445/hy2-${login}.txt
+Link (fallback UDP ${PORT2}) : ${link2}
 ====================================================================
 END
+fi
 chown www-data:www-data /home/vps/public_html/hy2-$login.txt 2>/dev/null || true
 
 echo "SUCESSO|$login|$PASS|$EXP|$IP|$DOMAIN|$link"
